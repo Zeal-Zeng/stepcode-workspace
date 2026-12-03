@@ -1,0 +1,370 @@
+# Step Workspace 部署与运维
+
+| 项目 | 内容 |
+| --- | --- |
+| 状态 | Current v0.1（含单机远端部署） |
+| 更新日期 | 2026-12-03 |
+| MVP 部署 | 单机 Node 服务（当前） |
+| 生产部署 | Backend + Worker Pool + PostgreSQL + 对象存储 |
+
+## 1. 部署形态
+
+### 1.1 Local Mode
+
+适用于单用户本机：
+
+```text
+Browser
+  → Workspace Backend
+    → SQLite
+    → Local Artifact Store
+    → StepCode binary
+      → 用户现有 ~/.stepcode 配置和凭据
+```
+
+特点：
+
+- 安装简单。
+- 直接访问本地项目。
+- 依赖用户本机 Node/StepCode 环境。
+- 不需要远程凭据代理。
+
+### 1.2 Server Mode
+
+适用于团队或远程 Worker：
+
+```text
+Browser
+  → Workspace API
+    → PostgreSQL
+    → Object Storage
+    → Worker Queue
+      → Worker
+        → StepCode
+        → 项目仓库挂载
+        → 最小权限凭据
+```
+
+特点：
+
+- 多用户和多 Workspace。
+- Worker 可隔离和扩缩容。
+- 需要额外安全、网络和存储设计。
+
+## 2. 组件
+
+| 组件 | 说明 |
+| --- | --- |
+| Web | 静态前端，可由 Nginx/CDN 托管 |
+| API | Workspace REST 和 WebSocket |
+| Orchestrator | 调度、预算、并发、重规划 |
+| Worker | 运行 StepCode Adapter 和 Session 进程 |
+| DB | Workspace 领域状态和 Event |
+| Artifact Store | 文件、报告、数据集引用 |
+| Reverse Proxy | TLS、认证、限流、WebSocket |
+
+## 3. 配置
+
+### 3.1 Workspace Backend
+
+```text
+WORKSPACE_ENV=local|server
+WORKSPACE_HOST=127.0.0.1
+WORKSPACE_PORT=8787
+WORKSPACE_DB_URL=sqlite://...
+WORKSPACE_ARTIFACT_ROOT=...
+WORKSPACE_STEP_BINARY=/path/to/step
+WORKSPACE_STEP_ARGS=--mode rpc --include-live-events
+WORKSPACE_CONTROL_TOKEN=...
+WORKSPACE_MAX_CONCURRENCY=4
+WORKSPACE_MAX_TASKS=50
+WORKSPACE_DEFAULT_AUTONOMY=balanced
+WORKSPACE_ALLOWED_ROOTS=...
+WORKSPACE_LOG_LEVEL=info
+```
+
+Server Mode 增加：
+
+```text
+WORKSPACE_DB_URL=postgresql://...
+WORKSPACE_OBJECT_STORE=...
+WORKSPACE_QUEUE_URL=...
+WORKSPACE_WORKER_ID=...
+WORKSPACE_CONTROL_MTLS_CERT=...
+WORKSPACE_CONTROL_MTLS_KEY=...
+```
+
+### 3.2 StepCode Session
+
+Main Session：
+
+```text
+step --mode rpc --include-live-events --plan-review-surface \
+  -e /path/to/workspace-extension.ts \
+  --cwd <workspace-root>
+```
+
+Child Session：
+
+```text
+step --mode rpc --include-live-events --cwd <workspace-root>
+```
+
+Child 环境：
+
+```text
+STEPCODE_SUBAGENT_CHILD=1
+STEP_DISABLE_WORKFLOW=1
+STEP_DISABLE_CRON=1
+STEP_DISABLE_GOAL=1
+```
+
+## 4. 进程生命周期
+
+### 4.1 启动
+
+1. Backend 连接 DB 并执行迁移。
+2. 恢复未完成 Workspace。
+3. 注册 Signal handler。
+4. 启动 WebSocket hub。
+5. Worker 注册并拉取任务。
+6. Adapter 按需启动 StepCode。
+
+### 4.2 关闭
+
+1. 停止派发新任务。
+2. 取消 Running Session。
+3. 等待 owned work 或超时。
+4. 关闭 StepCode 进程。
+5. 写 Checkpoint。
+6. 关闭 WebSocket、DB 和队列连接。
+
+### 4.3 进程注册表
+
+- 记录 PID、Session、Workspace、Owner。
+- 防止僵尸进程和孤儿进程。
+- Backend 崩溃后由 Worker 清理残留进程。
+- 强制终止必须记录原因和退出信号。
+
+## 5. 存储
+
+### 5.1 SQLite
+
+- MVP 单机。
+- 开启 WAL。
+- 定期备份。
+- 不支持多 Backend 并发写。
+
+### 5.2 PostgreSQL
+
+- 生产推荐。
+- Event 表按 Workspace 和时间分区。
+- Snapshot 表减少重放成本。
+- 连接池和事务隔离等级需测试。
+
+### 5.3 Artifact Store
+
+- 本地目录必须验证路径归属。
+- 对象存储使用不可变 key：`workspace/artifact/version/hash`。
+- 大文件不上 Context Packet。
+- 删除使用软删除和保留期。
+
+## 6. 安全
+
+### 6.1 认证
+
+- Local Mode：本机 token 或浏览器 localhost 限制。
+- Server Mode：OIDC/Session Cookie 或 API Token。
+- WebSocket 使用短期 token。
+
+### 6.2 授权
+
+- Workspace 成员角色：Owner、Reviewer、Viewer、Operator。
+- 所有 API 校验 Workspace 权限。
+- Worker 只能访问分配的 Workspace。
+
+### 6.3 网络安全
+
+- Server Mode 使用 TLS。
+- Worker 与 Backend 使用 mTLS 或签名请求。
+- StepCode 控制通道不暴露公网。
+- 限制 Workspace Root 和网络出口。
+
+### 6.4 凭据
+
+- Provider 凭据只由 StepCode/Worker 持有。
+- Backend 和 Web 不读取密钥。
+- 日志脱敏。
+- 轮换和撤销通过现有 StepCode 登录机制。
+
+### 6.5 隔离
+
+- 不可信仓库必须在容器/VM 中运行。
+- 只挂载必要目录。
+- 默认不挂载宿主 `~/.stepcode`。
+- 生产和高风险任务使用独立 Worker。
+
+## 7. 可观测性
+
+### 7.1 日志
+
+- JSON 结构化日志。
+- 字段：`workspaceId`、`taskId`、`sessionId`、`runId`、`planVersion`。
+- stderr 与 RPC stdout 分离。
+- 不记录完整 prompt、密钥和敏感 Artifact。
+
+### 7.2 指标
+
+- API 延迟和错误率。
+- WebSocket 连接数和 Event 积压。
+- Ready 队列长度。
+- Session 启动/失败/取消。
+- Token 和成本。
+- Worker CPU、内存和进程数。
+
+### 7.3 追踪
+
+- Backend 请求 trace。
+- Workspace 工具调用 trace。
+- StepCode Session run trace。
+- Artifact 版本和 Decision 关联。
+
+## 8. 备份与恢复
+
+### 8.1 备份
+
+- Workspace DB。
+- Artifact Store。
+- Workspace 配置。
+- 可选 StepCode Session 和项目仓库。
+
+### 8.2 恢复
+
+1. 恢复 DB 和 Artifact。
+2. 启动 Backend。
+3. 重建 Snapshot。
+4. 检查 Session 进程。
+5. 标记失效 Session。
+6. 重算 Ready 队列。
+7. 通知 Main Agent。
+
+### 8.3 回滚
+
+- 应用版本回滚必须保持 DB schema 向后兼容。
+- Adapter 记录 StepCode 版本，必要时固定 Worker 镜像。
+- Artifact 和 Event 不随应用回滚删除。
+
+## 9. 升级
+
+1. 备份 DB 和配置。
+2. 执行前向兼容迁移。
+3. 滚动升级 Backend/Worker。
+4. 保持旧 Adapter 直到 Session 结算。
+5. 验证 RPC/SDK 契约。
+6. 观察错误率和 Event 积压。
+
+## 10. 容量规划
+
+MVP 目标：
+
+- 单 Workspace 50 Task、100 Session、20 并发。
+- 单 Backend 10 个活跃 Workspace。
+- Event 10 万条/Workspace。
+- Artifact 元数据千级。
+
+扩容顺序：
+
+1. Worker 数量。
+2. PostgreSQL。
+3. 对象存储。
+4. Event 分区和归档。
+5. WebSocket Hub 分离。
+
+## 11. 故障排查
+
+| 症状 | 检查 |
+| --- | --- |
+| Session 无法启动 | Step binary、cwd、权限、模型配置 |
+| RPC 无事件 | JSONL codec、stdout 是否被诊断污染 |
+| Task 一直 Waiting | 依赖、Artifact 版本、Human Input、预算 |
+| 动态任务被拒绝 | 重复、成环、预算、风险、Policy |
+| 画布不更新 | WebSocket sequence、补洞、Snapshot |
+| 进程泄漏 | 注册表、Worker 清理、强制终止 |
+| 成本异常 | 预算 Ledger、重试、并发、模型策略 |
+
+## 12. 单机远端部署（当前实现）
+
+2026-12-03 已部署到一台通过 SSH Config 访问的 Linux 主机，远端目录为 `~/step-workspace`。下文用 `<deploy-host>` 表示 `~/.ssh/config` 中的 Host 别名；实际主机名和用户名不写入仓库。
+
+### 12.1 部署步骤
+
+```bash
+rsync -az --delete \
+  --exclude node_modules --exclude .tmp --exclude 'apps/web/dist' --exclude '.DS_Store' \
+  -e "ssh -o BatchMode=yes" \
+  ./ <deploy-host>:step-workspace/
+
+ssh <deploy-host>
+export PATH="$HOME/.npm-global/bin:$PATH"
+cd ~/step-workspace
+npm i -g pnpm@9.15.9
+pnpm install --ignore-scripts --frozen-lockfile
+cd apps/web
+./node_modules/.bin/vite build
+```
+
+### 12.2 启动
+
+API 默认监听 `0.0.0.0:8787`，但当前无鉴权，因此部署时显式绑定回环地址：
+
+```bash
+cd ~/step-workspace
+mkdir -p .tmp
+
+nohup bash -lc 'export PATH="$HOME/.npm-global/bin:$PATH"; export HOST=127.0.0.1; cd ~/step-workspace/apps/server && exec ../../node_modules/.bin/tsx src/index.ts' \
+  > .tmp/server.log 2>&1 < /dev/null &
+echo $! > .tmp/server.pid
+
+nohup bash -lc 'cd ~/step-workspace/apps/web && exec ./node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort' \
+  > .tmp/web.log 2>&1 < /dev/null &
+echo $! > .tmp/web.pid
+```
+
+`vite preview` 通过 `apps/web/vite.config.ts` 中的 `preview.proxy` 将 `/api` 和 `/ws` 转发到 `127.0.0.1:8787`，因此浏览器只需访问 Web 端口。
+
+### 12.3 访问
+
+当前服务不暴露公网。在本机建立 SSH 隧道：
+
+```bash
+ssh -fN -L 14173:127.0.0.1:4173 <deploy-host>
+```
+
+然后打开 <http://127.0.0.1:14173>。
+
+验证：
+
+```bash
+curl http://127.0.0.1:8787/api/workspaces
+curl http://127.0.0.1:4173/api/workspaces
+```
+
+### 12.4 停止与日志
+
+```bash
+cd ~/step-workspace
+kill "$(cat .tmp/server.pid)" "$(cat .tmp/web.pid)"
+```
+
+日志位于 `.tmp/server.log` 和 `.tmp/web.log`。Workspace 数据保存在远端 `~/.step-workspace/workspaces.json`。
+
+### 12.5 StepCode 前置条件
+
+远端目前没有 `step` 可执行文件。`@step-harness/coding-agent` 在公网 npm 和内部 npm 源均返回 404；本地安装为 `darwin-arm64` 二进制，不能直接复制到 Linux x86_64。
+
+因此当前部署只验证了 Web、REST API 和代理链路；创建真实 Session 仍会因缺少 `step` 失败。启用真实会话前需要：
+
+1. 在远端安装与 `packages/stepcode-adapter` RPC 协议兼容的 Linux `step`。
+2. 在远端完成 StepCode 登录，或显式配置 `STEPCODE_BINARY` 指向可用二进制。
+3. 不要将 `~/.stepcode/auth.json`、`step-login.json` 或其他凭据提交到 Git 仓库。
+

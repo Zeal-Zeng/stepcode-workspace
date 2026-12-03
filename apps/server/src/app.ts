@@ -1,0 +1,217 @@
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import cors from "@fastify/cors";
+import websocket from "@fastify/websocket";
+import Fastify, { type FastifyInstance } from "fastify";
+import { z } from "zod";
+import type { CreateWorkspaceInput, GoalBriefInput, HumanInputAnswerInput } from "@step-workspace/contracts";
+import { WorkspaceError, invalidInput } from "./errors.ts";
+import { InMemoryWorkspaceRepository } from "./repository.ts";
+import { WorkspaceRuntime, type AgentRunner } from "./runtime.ts";
+import { SimulatedAgentRunner } from "./simulated-agent-runner.ts";
+import { StepCodeMainAgentRunner } from "./stepcode-main-agent-runner.ts";
+import { createRpcStepCodeAdapter, type StepCodeAdapter } from "@step-workspace/stepcode-adapter";
+import { SimpleSessionRuntime } from "./simple-session-runtime.ts";
+
+const autonomyLevel = z.enum(["conservative", "balanced", "autonomous"]);
+const policySchema = z.object({
+  maxConcurrency: z.number().int().positive(),
+  maxTasks: z.number().int().positive(),
+  maxTokens: z.number().int().positive(),
+  allowedRoots: z.array(z.string().min(1)),
+  requireApprovalForHighRisk: z.boolean(),
+  allowExternalNetwork: z.boolean(),
+}).partial();
+
+const createWorkspaceSchema = z.object({
+  name: z.string().trim().min(1),
+  rootPath: z.string().trim().min(1),
+  autonomyLevel: autonomyLevel.optional(),
+  policy: policySchema.optional(),
+});
+
+const goalSchema = z.object({
+  objective: z.string().trim().min(1),
+  successCriteria: z.array(z.string()).optional(),
+  nonGoals: z.array(z.string()).optional(),
+  constraints: z.array(z.string()).optional(),
+  acceptance: z.array(z.string()).optional(),
+});
+
+const answerSchema = z.object({
+  optionId: z.string().min(1).optional(),
+  text: z.string().min(1).optional(),
+  confirmed: z.boolean().optional(),
+}).refine((value) => value.optionId !== undefined || value.text !== undefined || value.confirmed !== undefined, {
+  message: "An option, text answer, or confirmation is required",
+});
+
+const eventsQuerySchema = z.object({
+  after: z.string().regex(/^\d+$/).optional(),
+});
+
+const createNodeSchema = z.object({
+  prompt: z.string().trim().min(1),
+  parentNodeId: z.string().min(1).optional(),
+});
+
+const sendNodeMessageSchema = z.object({
+  message: z.string().trim().min(1),
+});
+
+const archiveNodeSchema = z.object({
+  archived: z.boolean(),
+});
+
+function normalizeWorkspaceRoot(rootPath: string): string {
+  const expanded = rootPath.startsWith("~/") ? join(homedir(), rootPath.slice(2)) : rootPath;
+  if (!isAbsolute(expanded)) throw invalidInput("Workspace root must be an absolute path");
+  return expanded;
+}
+
+export interface CreateAppOptions {
+  runner?: AgentRunner;
+  adapter?: StepCodeAdapter;
+  dataFile?: string;
+  logger?: boolean;
+}
+
+export async function createApp(options: CreateAppOptions = {}): Promise<FastifyInstance> {
+  const app = Fastify({ logger: options.logger ?? false });
+  await app.register(cors, { origin: true });
+  await app.register(websocket);
+
+  const defaultDataFile = join(homedir(), ".step-workspace", "workspaces.json");
+  const repository = new InMemoryWorkspaceRepository(
+    options.dataFile ?? (process.env.NODE_ENV === "test" ? undefined : defaultDataFile),
+  );
+  const adapter = options.adapter ?? createRpcStepCodeAdapter({
+    executable: process.env.STEPCODE_BINARY ?? "step",
+    commandTimeoutMs: 120_000,
+    startupTimeoutMs: 15_000,
+    shutdownTimeoutMs: 5_000,
+  });
+  const simpleRuntime = new SimpleSessionRuntime(repository, adapter);
+  let activeRunner: AgentRunner;
+  const runtime = new WorkspaceRuntime(repository, {
+    run: async (id) => activeRunner.run(id),
+    resume: async (id) => activeRunner.resume(id),
+    resumeAfterHumanInput: async (id, requestId) => activeRunner.resumeAfterHumanInput(id, requestId),
+  });
+  const agentMode = process.env.WORKSPACE_AGENT_MODE ?? (process.env.NODE_ENV === "test" ? "simulated" : "stepcode");
+  activeRunner = options.runner ?? (agentMode === "simulated"
+    ? new SimulatedAgentRunner(runtime)
+    : new StepCodeMainAgentRunner(runtime, {
+        adapter,
+        ...(process.env.WORKSPACE_MAIN_MODEL ? { mainModel: process.env.WORKSPACE_MAIN_MODEL } : {}),
+        ...(process.env.WORKSPACE_CHILD_MODEL ? { childModel: process.env.WORKSPACE_CHILD_MODEL } : {}),
+        runTimeoutMs: 600_000,
+      }));
+
+  app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof WorkspaceError) {
+      return reply.code(error.statusCode).send({
+        code: error.code,
+        message: error.message,
+        ...(error.details ? { details: error.details } : {}),
+      });
+    }
+    if (error instanceof z.ZodError) {
+      return reply.code(400).send({
+        code: "invalid_input",
+        message: "Request validation failed",
+        details: { issues: error.issues.map((issue) => ({ path: issue.path, message: issue.message })) },
+      });
+    }
+    app.log.error(error);
+    return reply.code(500).send({ code: "internal_error", message: error instanceof Error ? error.message : "Unknown error" });
+  });
+
+  app.get("/api/workspaces", async () => ({ workspaces: runtime.listWorkspaces() }));
+
+  app.post("/api/workspaces", async (request, reply) => {
+    const input = createWorkspaceSchema.parse(request.body) as CreateWorkspaceInput;
+    const workspace = runtime.createWorkspace({ ...input, rootPath: normalizeWorkspaceRoot(input.rootPath) });
+    return reply.code(201).send({ workspace });
+  });
+
+  app.get("/api/workspaces/:id", async (request) => {
+    const { id } = request.params as { id: string };
+    return { workspace: runtime.getView(id) };
+  });
+
+  app.post("/api/workspaces/:id/nodes", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const input = createNodeSchema.parse(request.body);
+    const node = simpleRuntime.createNode(id, input.prompt, input.parentNodeId);
+    return reply.code(201).send({ node });
+  });
+
+  app.post("/api/workspaces/:id/nodes/:nodeId/stop", async (request) => {
+    const { id, nodeId } = request.params as { id: string; nodeId: string };
+    return { node: simpleRuntime.stopNode(id, nodeId) };
+  });
+
+  app.post("/api/workspaces/:id/nodes/:nodeId/archive", async (request) => {
+    const { id, nodeId } = request.params as { id: string; nodeId: string };
+    const input = archiveNodeSchema.parse(request.body);
+    return { node: simpleRuntime.setArchived(id, nodeId, input.archived) };
+  });
+
+  app.post("/api/workspaces/:id/nodes/:nodeId/messages", async (request) => {
+    const { id, nodeId } = request.params as { id: string; nodeId: string };
+    const input = sendNodeMessageSchema.parse(request.body);
+    return { node: await simpleRuntime.sendMessage(id, nodeId, input.message) };
+  });
+
+  app.post("/api/workspaces/:id/goal", async (request) => {
+    const { id } = request.params as { id: string };
+    const input = goalSchema.parse(request.body) as GoalBriefInput;
+    return { workspace: runtime.setGoal(id, input) };
+  });
+
+  app.post("/api/workspaces/:id/run", async (request) => {
+    const { id } = request.params as { id: string };
+    return runtime.run(id);
+  });
+
+  app.post("/api/workspaces/:id/pause", async (request) => {
+    const { id } = request.params as { id: string };
+    return { workspace: runtime.pause(id) };
+  });
+
+  app.post("/api/workspaces/:id/resume", async (request) => {
+    const { id } = request.params as { id: string };
+    return { workspace: await runtime.resume(id) };
+  });
+
+  app.post("/api/workspaces/:id/reset", async (request) => {
+    const { id } = request.params as { id: string };
+    return { workspace: runtime.reset(id) };
+  });
+
+  app.post("/api/workspaces/:id/human-inputs/:requestId/answer", async (request) => {
+    const { id, requestId } = request.params as { id: string; requestId: string };
+    const input = answerSchema.parse(request.body) as HumanInputAnswerInput;
+    return { workspace: await runtime.answerHumanInput(id, requestId, input) };
+  });
+
+  app.get("/api/workspaces/:id/events", async (request) => {
+    const { id } = request.params as { id: string };
+    const { after } = eventsQuerySchema.parse(request.query);
+    const sequence = after ? Number(after) : 0;
+    if (!Number.isSafeInteger(sequence)) throw invalidInput("after must be a safe integer");
+    const events = runtime.getEvents(id, sequence);
+    return { events, lastSequence: runtime.getView(id).lastEventSequence };
+  });
+
+  app.get("/ws", { websocket: true }, (socket) => {
+    const unsubscribe = repository.subscribe((event) => {
+      if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(event));
+    });
+    socket.on("close", unsubscribe);
+    socket.on("error", unsubscribe);
+  });
+
+  return app;
+}

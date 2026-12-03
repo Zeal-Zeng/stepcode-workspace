@@ -1,0 +1,252 @@
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import type { CanvasMessage, CanvasNode } from "@step-workspace/contracts";
+import { formatTime, isActive, sessionStatusLabels } from "../../shared/labels";
+import { Markdown } from "../../shared/Markdown";
+
+const WIDTH_KEY = "step-workspace.inspector-width";
+const MIN_WIDTH = 320;
+const DEFAULT_WIDTH = 420;
+
+/** Clamp to [MIN_WIDTH, viewport minus room for the rail and a usable canvas]. */
+function applyWidth(width: number): number {
+  const clamped = Math.round(Math.max(MIN_WIDTH, Math.min(width, window.innerWidth - 480)));
+  document.documentElement.style.setProperty("--inspector-w", `${clamped}px`);
+  return clamped;
+}
+
+function InspectorResizer() {
+  const [width, setWidth] = useState(() => Number(localStorage.getItem(WIDTH_KEY)) || DEFAULT_WIDTH);
+
+  useEffect(() => {
+    applyWidth(width);
+    localStorage.setItem(WIDTH_KEY, String(width));
+    const onResize = () => applyWidth(width);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [width]);
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    document.body.classList.add("resizing-inspector");
+    const onMove = (move: globalThis.PointerEvent) => applyWidth(window.innerWidth - move.clientX);
+    const onUp = (up: globalThis.PointerEvent) => {
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      document.body.classList.remove("resizing-inspector");
+      setWidth(applyWidth(window.innerWidth - up.clientX));
+    };
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 80 : 20;
+    if (event.key === "ArrowLeft") setWidth((value) => applyWidth(value + step));
+    else if (event.key === "ArrowRight") setWidth((value) => applyWidth(value - step));
+    else return;
+    event.preventDefault();
+  };
+
+  return (
+    <div
+      className="inspector-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="调整详情面板宽度"
+      aria-valuenow={width}
+      aria-valuemin={MIN_WIDTH}
+      tabIndex={0}
+      title="拖动调整宽度，双击恢复默认"
+      onPointerDown={onPointerDown}
+      onDoubleClick={() => setWidth(applyWidth(DEFAULT_WIDTH))}
+      onKeyDown={onKeyDown}
+    />
+  );
+}
+
+type Entry =
+  | { kind: "message"; message: CanvasMessage }
+  | { kind: "tools"; id: string; messages: CanvasMessage[] };
+
+/** Collapse runs of tool messages into one entry; drop whitespace-only assistant turns. */
+function toEntries(messages: CanvasMessage[]): Entry[] {
+  const entries: Entry[] = [];
+  for (const message of messages) {
+    if (message.role === "tool") {
+      const last = entries.at(-1);
+      if (last?.kind === "tools") last.messages.push(message);
+      else entries.push({ kind: "tools", id: message.id, messages: [message] });
+    } else if (message.content.trim()) {
+      entries.push({ kind: "message", message });
+    }
+  }
+  return entries;
+}
+
+function toolSummary(messages: CanvasMessage[]): string {
+  const counts = new Map<string, number>();
+  for (const message of messages) {
+    if (message.content.endsWith("finished")) continue;
+    const name = message.toolName ?? "tool";
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return [...counts].map(([name, count]) => (count > 1 ? `${name} ×${count}` : name)).join(" · ") || "工具调用";
+}
+
+interface Props {
+  node: CanvasNode | null;
+  nodes: CanvasNode[];
+  pending: boolean;
+  open: boolean;
+  onClose: () => void;
+  onChild: (node: CanvasNode) => void;
+  onStop: (node: CanvasNode) => void;
+  onArchive: (node: CanvasNode, archived: boolean) => void;
+  onSelect: (id: string) => void;
+  onSend: (node: CanvasNode, message: string) => Promise<boolean>;
+}
+
+export function SessionInspector({ node, nodes, pending, open, onClose, onChild, onStop, onArchive, onSelect, onSend }: Props) {
+  const [draft, setDraft] = useState("");
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const messageCount = node?.messages.length ?? 0;
+
+  useEffect(() => { setDraft(""); }, [node?.id]);
+
+  useEffect(() => {
+    const list = scrollRef.current;
+    list?.scrollTo({ top: list.scrollHeight, behavior: "smooth" });
+  }, [node?.id, messageCount]);
+
+  const className = `inspector${open ? " open" : ""}`;
+  if (!node) {
+    return (
+      <aside className={className} aria-label="会话详情">
+        <div className="inspector-empty">
+          <div className="empty-illustration small" aria-hidden="true"><span /><span /><span /></div>
+          <p>选择画布上的会话节点，查看对话、结果和子会话。</p>
+        </div>
+      </aside>
+    );
+  }
+
+  const parent = nodes.find((candidate) => candidate.id === node.parentNodeId) ?? null;
+  const children = nodes.filter((candidate) => candidate.parentNodeId === node.id);
+  const running = isActive(node.status);
+  // The session that hides this one: itself if archived, otherwise the nearest archived ancestor.
+  let archivedBy: CanvasNode | null = null;
+  for (let cursor: CanvasNode | undefined = node, depth = 0; cursor && depth <= nodes.length; depth += 1) {
+    if (cursor.archivedAt) { archivedBy = cursor; break; }
+    const parentId: string | null = cursor.parentNodeId;
+    cursor = nodes.find((candidate) => candidate.id === parentId);
+  }
+  const blocked = pending || running || archivedBy !== null;
+
+  const send = async () => {
+    const text = draft.trim();
+    if (!text || blocked) return;
+    if (await onSend(node, text)) setDraft("");
+  };
+
+  return (
+    <aside className={className} aria-label="会话详情">
+      <InspectorResizer />
+      <header className="inspector-head">
+        <div className="inspector-head-row">
+          <span className={`status-pill status-${node.status}`}><span className="status-dot" />{sessionStatusLabels[node.status]}</span>
+          <button className="icon-btn small" onClick={onClose} aria-label="关闭详情" title="关闭 (Esc)">✕</button>
+        </div>
+        <h2 title={node.title}>{node.title}</h2>
+        {parent && (
+          <button className="parent-link" onClick={() => onSelect(parent.id)}>↖ 来自「{parent.title}」</button>
+        )}
+        <div className="inspector-actions">
+          <button className="btn primary small" disabled={blocked} onClick={() => onChild(node)}>＋ 子会话</button>
+          {running && <button className="btn danger small" disabled={pending} onClick={() => onStop(node)}>■ 停止</button>}
+          {!archivedBy && (
+            <button
+              className="btn small"
+              disabled={pending || running}
+              title={running ? "停止或等待运行结束后可归档" : "从画布隐藏此会话及其子会话，可随时恢复"}
+              onClick={() => onArchive(node, true)}
+            >归档</button>
+          )}
+        </div>
+      </header>
+
+      {archivedBy && (
+        <div className="archived-banner" role="status">
+          <span>{archivedBy.id === node.id ? "此会话已归档，不在画布上显示。" : `上级会话「${archivedBy.title}」已归档，此会话随之隐藏。`}</span>
+          <button className="btn small" disabled={pending} onClick={() => onArchive(archivedBy, false)}>
+            {archivedBy.id === node.id ? "恢复" : "恢复上级"}
+          </button>
+        </div>
+      )}
+
+      <div className="inspector-body" ref={scrollRef}>
+        {node.error && <div className="callout error" role="alert"><b>运行失败</b><span>{node.error}</span></div>}
+
+        <section className="conversation" aria-label="对话">
+          {toEntries(node.messages).map((entry) => entry.kind === "tools" ? (
+            <details key={entry.id} className="tool-group">
+              <summary><span className="tool-icon">⚙</span>{toolSummary(entry.messages)}</summary>
+              <ul>{entry.messages.map((message) => <li key={message.id}><time>{formatTime(message.timestamp)}</time>{message.content}</li>)}</ul>
+            </details>
+          ) : (
+            <div key={entry.message.id} className={`bubble role-${entry.message.role}`}>
+              <div className="bubble-meta">
+                <span>{entry.message.role === "user" ? "你" : "Agent"}</span>
+                <time>{formatTime(entry.message.timestamp)}</time>
+              </div>
+              <div className="bubble-content"><Markdown text={entry.message.content} /></div>
+            </div>
+          ))}
+          {running && <div className="thinking"><span /><span /><span />Agent 正在处理</div>}
+        </section>
+
+        {node.handoffSummary && (
+          <details className="fold">
+            <summary>继承的上下文</summary>
+            <pre>{node.handoffSummary}</pre>
+          </details>
+        )}
+
+        {children.length > 0 && (
+          <section className="child-list" aria-label="子会话">
+            <h3>子会话 · {children.length}</h3>
+            {children.map((child) => (
+              <button key={child.id} className="child-item" onClick={() => onSelect(child.id)}>
+                <span className={`status-dot status-${child.status}`} />
+                <span className="child-title">{child.title}</span>
+                <span className="child-status">{child.archivedAt ? "已归档" : sessionStatusLabels[child.status]}</span>
+              </button>
+            ))}
+          </section>
+        )}
+      </div>
+
+      <form className="composer" onSubmit={(event) => { event.preventDefault(); void send(); }}>
+        <textarea
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              void send();
+            }
+          }}
+          rows={2}
+          placeholder={archivedBy ? "已归档的会话不能继续对话，恢复后可用" : running ? "会话运行中，结束后可继续对话…" : "继续在这个会话里聊，Enter 发送，Shift+Enter 换行"}
+          disabled={blocked}
+          aria-label="发送消息"
+        />
+        <button className="btn primary" type="submit" disabled={blocked || !draft.trim()}>{pending ? "发送中…" : "发送"}</button>
+      </form>
+    </aside>
+  );
+}

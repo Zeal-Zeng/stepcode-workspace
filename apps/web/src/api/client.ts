@@ -1,0 +1,55 @@
+import type {
+  CanvasNode,
+  CreateWorkspaceInput,
+  EventHistoryResponse,
+  WorkspaceListResponse,
+  WorkspaceResponse,
+} from "@step-workspace/contracts";
+
+export class ApiRequestError extends Error {
+  constructor(public readonly code: string, message: string) {
+    super(message);
+    this.name = "ApiRequestError";
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...init?.headers },
+  });
+  if (!response.ok) {
+    let message = `请求失败 (${response.status})`;
+    let code = "http_error";
+    try {
+      const body = (await response.json()) as { message?: string; code?: string };
+      message = body.message ?? message;
+      code = body.code ?? code;
+    } catch {
+      // Keep the HTTP fallback when the server does not return JSON.
+    }
+    throw new ApiRequestError(code, message);
+  }
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+const post = <T,>(path: string, body?: unknown) =>
+  request<T>(path, { method: "POST", body: JSON.stringify(body ?? {}) });
+
+export const api = {
+  listWorkspaces: () => request<WorkspaceListResponse>("/api/workspaces"),
+  createWorkspace: (input: CreateWorkspaceInput) =>
+    post<WorkspaceResponse>("/api/workspaces", input),
+  getWorkspace: (id: string) => request<WorkspaceResponse>(`/api/workspaces/${id}`),
+  createNode: (id: string, input: { prompt: string; parentNodeId?: string }) =>
+    post<{ node: CanvasNode }>(`/api/workspaces/${id}/nodes`, input),
+  stopNode: (id: string, nodeId: string) =>
+    post<{ node: CanvasNode }>(`/api/workspaces/${id}/nodes/${nodeId}/stop`),
+  setNodeArchived: (id: string, nodeId: string, archived: boolean) =>
+    post<{ node: CanvasNode }>(`/api/workspaces/${id}/nodes/${nodeId}/archive`, { archived }),
+  sendNodeMessage: (id: string, nodeId: string, message: string) =>
+    post<{ node: CanvasNode }>(`/api/workspaces/${id}/nodes/${nodeId}/messages`, { message }),
+  getEvents: (id: string, after: number) =>
+    request<EventHistoryResponse>(`/api/workspaces/${id}/events?after=${after}`),
+};
