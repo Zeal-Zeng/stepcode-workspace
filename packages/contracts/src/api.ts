@@ -1,4 +1,13 @@
-import type { AutonomyLevel, Id, WorkspacePolicy, WorkspaceStatus, WorkspaceView } from "./types.ts";
+import type {
+  AutonomyLevel,
+  CanvasNode,
+  ExternalSessionProvider,
+  ExternalSessionSummary,
+  Id,
+  WorkspacePolicy,
+  WorkspaceStatus,
+  WorkspaceView,
+} from "./types.ts";
 
 export interface CreateWorkspaceInput {
   name: string;
@@ -56,4 +65,20 @@ export interface StartRunResponse {
   workspaceId: Id;
   planVersionId: Id;
   taskIds: Id[];
+}
+
+export interface ExternalSessionsResponse {
+  sessions: ExternalSessionSummary[];
+}
+
+export interface ImportExternalSessionsInput {
+  sessions: Array<{
+    provider: ExternalSessionProvider;
+    id: string;
+  }>;
+}
+
+export interface ImportExternalSessionsResponse {
+  nodes: CanvasNode[];
+  skipped: number;
 }

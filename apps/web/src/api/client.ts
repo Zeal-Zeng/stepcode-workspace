@@ -2,6 +2,10 @@ import type {
   CanvasNode,
   CreateWorkspaceInput,
   EventHistoryResponse,
+  ExternalSessionProvider,
+  ExternalSessionsResponse,
+  ImportExternalSessionsInput,
+  ImportExternalSessionsResponse,
   WorkspaceListResponse,
   WorkspaceResponse,
 } from "@step-workspace/contracts";
@@ -52,4 +56,10 @@ export const api = {
     post<{ node: CanvasNode }>(`/api/workspaces/${id}/nodes/${nodeId}/messages`, { message }),
   getEvents: (id: string, after: number) =>
     request<EventHistoryResponse>(`/api/workspaces/${id}/events?after=${after}`),
+  listExternalSessions: (id: string, provider?: ExternalSessionProvider) =>
+    request<ExternalSessionsResponse>(
+      `/api/workspaces/${id}/external-sessions${provider ? `?provider=${provider}` : ""}`,
+    ),
+  importExternalSessions: (id: string, input: ImportExternalSessionsInput) =>
+    post<ImportExternalSessionsResponse>(`/api/workspaces/${id}/import`, input),
 };

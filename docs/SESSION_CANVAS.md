@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 状态 | 当前默认产品方向 |
-| 更新日期 | 2026-12-01 |
+| 更新日期 | 2026-12-03 |
 
 ## 1. 核心模型
 
@@ -28,6 +28,7 @@ Step Workspace 默认产品是一个简单的会话树画布：
    - 子树内有运行中的会话时不能归档，需先停止或等待结束。
    - 已归档会话（含其子树）不能继续对话或派生子会话；恢复归档的那个节点即整棵子树回到画布。
    - 顶栏「已归档 · N」可切换在画布上以虚线弱化样式显示已归档会话。
+8. 顶栏或空画布点击「导入外部会话」，从 Claude Code / OpenCode 读取当前 Workspace 目录下的历史会话，勾选后导入为已完成节点（详见第 6 节）。
 
 ## 3. Handoff 上下文
 
@@ -61,6 +62,25 @@ Host 校验数量限制后自动创建子节点并执行。
 
 Workspace、节点和事件持久化到 `~/.step-workspace/workspaces.json`，后端重启后自动恢复。StepCode 子进程不跨重启保活，恢复后继续聊天会基于节点历史重新建立会话。
 
-## 6. 旧 Workflow 代码
+## 6. 导入外部会话
+
+支持把已有的 Claude Code / OpenCode 会话导入当前 Workspace，作为画布节点继续使用。
+
+- **入口**：顶栏「导入外部会话」，或空画布上的同名按钮。
+- **范围**：只读取当前 Workspace `rootPath` 完全相同目录下的会话，不做父目录/子目录匹配。
+- **数据源（只读）**：
+  - Claude Code：`~/.claude/projects/<编码后的 rootPath>/<sessionId>.jsonl`。
+  - OpenCode：`~/.local/share/opencode/opencode.db`（`session.directory = rootPath` 且未归档）。
+- **节点形态**：导入后节点 `status = "completed"`，`stepSessionId = null`，带 `origin: { provider, sessionId, cwd }`；画布节点和 Inspector 显示来源标记。
+- **消息**：保留 user / assistant 文本和 tool 调用记录；Claude Code 只沿当前活跃分支（`last-prompt.leafUuid` 向上回溯 `parentUuid`）导入，跳过 sidechain、meta 和 thinking。标题优先使用来源会话标题，缺失或为默认值时取首条用户消息；摘要取最后一条 assistant 文本。
+- **继续对话**：导入节点没有活跃 StepCode 进程，用户发送新消息时按普通节点历史重建会话上下文（`buildFollowUpPrompt`），不重放历史工具调用。
+- **去重与上限**：同一 `provider + sessionId` 已导入时跳过并返回 `skipped`；单次最多导入 50 个会话，Workspace 节点数受 `maxNodesPerWorkspace`（默认 50）限制。
+- **接口**：
+  - `GET /api/workspaces/:id/external-sessions?provider=claude-code|opencode`
+  - `POST /api/workspaces/:id/import`，body `{ sessions: [{ provider, id }] }`
+
+外部存储只读，不会修改 `~/.claude` 或 `opencode.db`。
+
+## 7. 旧 Workflow 代码
 
 原 Workflow、Plan、Task Graph 代码保留用于历史兼容和实验，但不再是默认 UI 和默认运行路径。

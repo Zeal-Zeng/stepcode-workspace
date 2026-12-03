@@ -4,8 +4,18 @@ import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance } from "fastify";
 import { z } from "zod";
-import type { CreateWorkspaceInput, GoalBriefInput, HumanInputAnswerInput } from "@step-workspace/contracts";
+import type {
+  CreateWorkspaceInput,
+  GoalBriefInput,
+  HumanInputAnswerInput,
+  ImportExternalSessionsInput,
+} from "@step-workspace/contracts";
 import { WorkspaceError, invalidInput } from "./errors.ts";
+import {
+  listExternalSessions,
+  readExternalSession,
+  type ExternalSessionStoreOptions,
+} from "./external-sessions.ts";
 import { InMemoryWorkspaceRepository } from "./repository.ts";
 import { WorkspaceRuntime, type AgentRunner } from "./runtime.ts";
 import { SimulatedAgentRunner } from "./simulated-agent-runner.ts";
@@ -63,6 +73,17 @@ const archiveNodeSchema = z.object({
   archived: z.boolean(),
 });
 
+const externalSessionProvider = z.enum(["claude-code", "opencode"]);
+const externalSessionsQuerySchema = z.object({
+  provider: externalSessionProvider.optional(),
+});
+const importSessionsSchema = z.object({
+  sessions: z.array(z.object({
+    provider: externalSessionProvider,
+    id: z.string().trim().min(1),
+  })).min(1).max(50),
+});
+
 function normalizeWorkspaceRoot(rootPath: string): string {
   const expanded = rootPath.startsWith("~/") ? join(homedir(), rootPath.slice(2)) : rootPath;
   if (!isAbsolute(expanded)) throw invalidInput("Workspace root must be an absolute path");
@@ -74,6 +95,7 @@ export interface CreateAppOptions {
   adapter?: StepCodeAdapter;
   dataFile?: string;
   logger?: boolean;
+  externalSessions?: ExternalSessionStoreOptions;
 }
 
 export async function createApp(options: CreateAppOptions = {}): Promise<FastifyInstance> {
@@ -92,6 +114,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     shutdownTimeoutMs: 5_000,
   });
   const simpleRuntime = new SimpleSessionRuntime(repository, adapter);
+  const externalSessionOptions = options.externalSessions ?? {};
   let activeRunner: AgentRunner;
   const runtime = new WorkspaceRuntime(repository, {
     run: async (id) => activeRunner.run(id),
@@ -138,6 +161,42 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   app.get("/api/workspaces/:id", async (request) => {
     const { id } = request.params as { id: string };
     return { workspace: runtime.getView(id) };
+  });
+
+  app.get("/api/workspaces/:id/external-sessions", async (request) => {
+    const { id } = request.params as { id: string };
+    const { provider } = externalSessionsQuerySchema.parse(request.query);
+    const view = runtime.getView(id);
+    const sessions = await listExternalSessions(view.workspace.rootPath, {
+      ...externalSessionOptions,
+      ...(provider ? { provider } : {}),
+    });
+    return { sessions };
+  });
+
+  app.post("/api/workspaces/:id/import", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const input = importSessionsSchema.parse(request.body) as ImportExternalSessionsInput;
+    const view = runtime.getView(id);
+    const imported = [];
+    for (const item of input.sessions) {
+      imported.push(await readExternalSession(
+        item.provider,
+        item.id,
+        view.workspace.rootPath,
+        externalSessionOptions,
+      ));
+    }
+    const result = simpleRuntime.importNodes(id, imported.map((session) => ({
+      title: session.title,
+      prompt: session.prompt,
+      summary: session.summary,
+      messages: session.messages,
+      origin: session.origin,
+      createdAt: session.createdAt,
+      updatedAt: session.updatedAt,
+    })));
+    return reply.code(201).send(result);
   });
 
   app.post("/api/workspaces/:id/nodes", async (request, reply) => {

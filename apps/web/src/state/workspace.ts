@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CanvasNode, CreateWorkspaceInput, WorkspaceEvent, WorkspaceListResponse, WorkspaceView } from "@step-workspace/contracts";
+import type {
+  CanvasNode,
+  CreateWorkspaceInput,
+  ExternalSessionProvider,
+  ImportExternalSessionsInput,
+  WorkspaceEvent,
+  WorkspaceListResponse,
+  WorkspaceView,
+} from "@step-workspace/contracts";
 import { api, ApiRequestError } from "../api/client";
 import { applyNode, emptyEventState, mergeEvents, nodeFromEvent, type EventState } from "./events";
 
@@ -249,6 +257,28 @@ export function useWorkspace() {
     return response !== null;
   }, [mutate, upsertNode]);
 
+  const listExternalSessions = useCallback(async (provider?: ExternalSessionProvider) => {
+    const id = selectedRef.current;
+    if (!id) return [];
+    const response = await api.listExternalSessions(id, provider);
+    return response.sessions;
+  }, []);
+
+  const importExternalSessions = useCallback(async (input: ImportExternalSessionsInput) => {
+    const response = await mutate(
+      (id) => api.importExternalSessions(id, input),
+      "导入外部会话失败",
+    );
+    if (!response) return null;
+    for (const node of response.nodes) upsertNode(node);
+    if (response.nodes.length > 0) {
+      setNotice(`已导入 ${response.nodes.length} 个会话${response.skipped > 0 ? `，跳过 ${response.skipped} 个重复会话` : ""}`);
+    } else if (response.skipped > 0) {
+      setNotice("所选会话已导入过，未重复创建");
+    }
+    return response;
+  }, [mutate, upsertNode]);
+
   const manualRefresh = useCallback(async () => {
     const id = selectedRef.current;
     if (!id) return;
@@ -270,6 +300,7 @@ export function useWorkspace() {
   return {
     workspaces, selectedId, view, eventState, connection, loading, refreshing, error, pending, notice,
     setNotice, setError, selectWorkspace: select, createWorkspace, createNode, stopNode, setNodeArchived, sendNodeMessage,
+    listExternalSessions, importExternalSessions,
     refresh: manualRefresh, reload,
   };
 }

@@ -234,6 +234,24 @@ export interface HumanInputRequest {
 
 export type CanvasNodeStatus = "starting" | "running" | "completed" | "failed" | "stopped";
 export type CanvasMessageRole = "user" | "assistant" | "tool";
+export type ExternalSessionProvider = "claude-code" | "opencode";
+
+export interface CanvasNodeOrigin {
+  provider: ExternalSessionProvider;
+  sessionId: string;
+  cwd: string;
+}
+
+export interface ExternalSessionSummary {
+  provider: ExternalSessionProvider;
+  id: string;
+  title: string;
+  cwd: string;
+  createdAt: IsoDateTime;
+  updatedAt: IsoDateTime;
+  messageCount: number;
+  preview: string;
+}
 
 export interface CanvasMessage {
   id: Id;
@@ -255,6 +273,8 @@ export interface CanvasNode {
   handoffSummary: string;
   messages: CanvasMessage[];
   error: string | null;
+  /** Set when this node was imported from an external agent session. */
+  origin?: CanvasNodeOrigin | null;
   /** Set when the user archives the session; the node and its descendants leave the default canvas. Absent on legacy nodes. */
   archivedAt?: IsoDateTime | null;
   createdAt: IsoDateTime;

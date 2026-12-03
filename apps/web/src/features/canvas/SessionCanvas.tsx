@@ -4,7 +4,7 @@ import {
 } from "@xyflow/react";
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { CanvasNode } from "@step-workspace/contracts";
-import { formatRelative, isActive, sessionStatusLabels } from "../../shared/labels";
+import { externalProviderLabels, formatRelative, isActive, sessionStatusLabels } from "../../shared/labels";
 import { buildSessionGraph, type SessionFlowNode } from "./sessionCanvasModel";
 
 interface CanvasActions {
@@ -23,6 +23,11 @@ const SessionNode = memo(function SessionNode({ data, selected }: NodeProps<Sess
       <Handle id="in" type="target" position={Position.Left} isConnectable={false} />
       <div className="session-node-head">
         <span className={`status-pill status-${node.status}`}><span className="status-dot" />{sessionStatusLabels[node.status]}</span>
+        {node.origin && (
+          <span className={`origin-tag ${node.origin.provider}`} title={`导入自 ${externalProviderLabels[node.origin.provider]}`}>
+            {externalProviderLabels[node.origin.provider]}
+          </span>
+        )}
         {archived ? <span className="archived-tag">已归档</span> : <time dateTime={node.updatedAt}>{formatRelative(node.updatedAt)}</time>}
       </div>
       <strong className="session-node-title">{node.title}</strong>
@@ -55,9 +60,10 @@ interface Props extends CanvasActions {
   onSelect: (id: string) => void;
   onClearSelection: () => void;
   onCreateRoot: () => void;
+  onImport: () => void;
 }
 
-function SessionCanvasContent({ nodes, archived, hiddenCount, onShowArchived, selectedId, onSelect, onClearSelection, onChild, onCreateRoot }: Props) {
+function SessionCanvasContent({ nodes, archived, hiddenCount, onShowArchived, selectedId, onSelect, onClearSelection, onChild, onCreateRoot, onImport }: Props) {
   const flow = useReactFlow();
   const nodesInitialized = useNodesInitialized({ includeHiddenNodes: true });
   const [edgesReady, setEdgesReady] = useState(false);
@@ -123,6 +129,7 @@ function SessionCanvasContent({ nodes, archived, hiddenCount, onShowArchived, se
           </p>
           <div className="canvas-empty-actions">
             {hiddenCount > 0 && <button className="btn" onClick={onShowArchived}>显示已归档</button>}
+            <button className="btn" onClick={onImport}>导入外部会话</button>
             <button className="btn primary" onClick={onCreateRoot}>＋ 新建会话</button>
           </div>
         </div>

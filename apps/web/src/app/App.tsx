@@ -9,6 +9,7 @@ import { SessionCanvas } from "../features/canvas/SessionCanvas";
 import { archivedIds } from "../features/canvas/sessionCanvasModel";
 import { SessionInspector } from "../features/inspector/SessionInspector";
 import { NewSessionModal } from "../features/session/NewSessionModal";
+import { ImportSessionsModal } from "../features/import/ImportSessionsModal";
 
 export function App() {
   const workspace = useWorkspace();
@@ -18,11 +19,13 @@ export function App() {
   const [workspacePending, setWorkspacePending] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [sessionModal, setSessionModal] = useState<{ parent: CanvasNode | null } | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
 
   useEffect(() => {
     setSelectedNodeId(null);
     setSessionModal(null);
+    setImportOpen(false);
     setShowArchived(false);
   }, [selectedId]);
 
@@ -39,7 +42,7 @@ export function App() {
   const runningCount = nodes.filter((node) => isActive(node.status)).length;
   const selectedWorkspace = workspaces.find((item) => item.id === selectedId);
   const latestEvent = eventState.events.at(-1);
-  const modalOpen = sessionModal !== null || creatingWorkspace;
+  const modalOpen = sessionModal !== null || creatingWorkspace || importOpen;
 
   const clearSelection = useCallback(() => setSelectedNodeId(null), []);
   const openChild = useCallback((parent: CanvasNode) => setSessionModal({ parent }), []);
@@ -111,6 +114,7 @@ export function App() {
         onClearSelection={clearSelection}
         onChild={openChild}
         onCreateRoot={() => setSessionModal({ parent: null })}
+        onImport={() => setImportOpen(true)}
       />
     );
   }
@@ -139,6 +143,9 @@ export function App() {
           )}
           <button className="icon-btn" onClick={() => void workspace.refresh()} disabled={!selectedId || workspace.refreshing} aria-label="刷新" title="刷新">
             <span className={workspace.refreshing ? "spin" : undefined}>↻</span>
+          </button>
+          <button className="btn" disabled={!selectedId || pending} onClick={() => setImportOpen(true)} title="从 Claude Code 或 OpenCode 导入当前目录的会话">
+            导入外部会话
           </button>
           <button className="btn primary" disabled={!selectedId || pending} onClick={() => setSessionModal({ parent: null })}>＋ 新建会话</button>
         </div>
@@ -185,6 +192,14 @@ export function App() {
       )}
       {creatingWorkspace && (
         <CreateWorkspaceModal pending={workspacePending} onCreate={(input) => void createWorkspace(input)} onClose={() => setCreatingWorkspace(false)} />
+      )}
+      {importOpen && (
+        <ImportSessionsModal
+          pending={pending}
+          onLoad={workspace.listExternalSessions}
+          onImport={workspace.importExternalSessions}
+          onClose={() => setImportOpen(false)}
+        />
       )}
 
       <div className="toast-stack">

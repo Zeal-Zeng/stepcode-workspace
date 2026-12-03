@@ -783,6 +783,7 @@ Main Agent 负责合并，不默认自动合并：
 | FR-021 | StepCode 适配器 | 封装 RPC/SDK stdio 协议和 Session 生命周期 |
 | FR-022 | 基础权限 | Workspace 访问、工具权限和高风险审批边界 |
 | FR-023 | 动态新建子任务 | Main Agent 在执行中持续评估并自主创建新的 Task Node，自动补充 Brief、Context、依赖、验收标准和 Plan Version；越界任务请求人工确认 |
+| FR-024 | 导入外部会话 | 从 Claude Code / OpenCode 读取当前 Workspace 目录下的历史会话，选择后导入为已完成节点，并可在原历史基础上继续对话 |
 
 ### 17.2 P1：增强能力
 

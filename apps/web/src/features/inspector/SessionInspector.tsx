@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { CanvasMessage, CanvasNode } from "@step-workspace/contracts";
-import { formatTime, isActive, sessionStatusLabels } from "../../shared/labels";
+import { externalProviderLabels, formatTime, isActive, sessionStatusLabels } from "../../shared/labels";
 import { Markdown } from "../../shared/Markdown";
 
 const WIDTH_KEY = "step-workspace.inspector-width";
@@ -162,6 +162,12 @@ export function SessionInspector({ node, nodes, pending, open, onClose, onChild,
           <button className="icon-btn small" onClick={onClose} aria-label="关闭详情" title="关闭 (Esc)">✕</button>
         </div>
         <h2 title={node.title}>{node.title}</h2>
+        {node.origin && (
+          <p className="inspector-origin">
+            导入自 <span className={`import-source ${node.origin.provider}`}>{externalProviderLabels[node.origin.provider]}</span>
+            <span title={node.origin.sessionId}> · {node.origin.sessionId.slice(0, 8)}</span>
+          </p>
+        )}
         {parent && (
           <button className="parent-link" onClick={() => onSelect(parent.id)}>↖ 来自「{parent.title}」</button>
         )}

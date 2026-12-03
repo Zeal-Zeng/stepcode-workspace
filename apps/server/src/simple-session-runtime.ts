@@ -1,7 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import type { CanvasMessage, CanvasNode, Id, WorkspaceView } from "@step-workspace/contracts";
+import type { CanvasMessage, CanvasNode, CanvasNodeOrigin, Id, WorkspaceView } from "@step-workspace/contracts";
 import type {
   StepCodeAdapter,
   StepCodeEvent,
@@ -15,6 +15,21 @@ export interface SimpleSessionRuntimeOptions {
   runTimeoutMs?: number;
   maxChildrenPerNode?: number;
   maxNodesPerWorkspace?: number;
+}
+
+export interface ImportedNodeInput {
+  title: string;
+  prompt: string;
+  summary: string;
+  messages: CanvasMessage[];
+  origin: CanvasNodeOrigin;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ImportNodesResult {
+  nodes: CanvasNode[];
+  skipped: number;
 }
 
 interface AgentSessionResult {
@@ -67,6 +82,51 @@ export class SimpleSessionRuntime {
     this.repository.appendEvent(workspaceId, "canvas.node_created", { node });
     void this.runNode(node);
     return node;
+  }
+
+  /** Materialize external sessions as completed canvas nodes; never starts a StepCode run. */
+  importNodes(workspaceId: Id, inputs: ImportedNodeInput[]): ImportNodesResult {
+    const view = this.repository.getView(workspaceId);
+    const existing = new Set(
+      view.canvasNodes
+        .filter((node) => node.origin)
+        .map((node) => `${node.origin!.provider}:${node.origin!.sessionId}`),
+    );
+    const seen = new Set<string>();
+    const unique = inputs.filter((input) => {
+      const key = `${input.origin.provider}:${input.origin.sessionId}`;
+      if (existing.has(key) || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const skipped = inputs.length - unique.length;
+    if (view.canvasNodes.length + unique.length > (this.options.maxNodesPerWorkspace ?? 50)) {
+      throw conflict("Workspace session limit reached");
+    }
+
+    const created: CanvasNode[] = [];
+    for (const input of unique) {
+      const title = input.title.trim().slice(0, 80) || "导入的会话";
+      const node: CanvasNode = {
+        id: createId("node"),
+        workspaceId,
+        parentNodeId: null,
+        title,
+        prompt: input.prompt || title,
+        status: "completed",
+        stepSessionId: null,
+        summary: input.summary,
+        handoffSummary: "",
+        messages: input.messages,
+        error: null,
+        origin: input.origin,
+        createdAt: input.createdAt,
+        updatedAt: input.updatedAt,
+      };
+      this.repository.appendEvent(workspaceId, "canvas.node_created", { node });
+      created.push(node);
+    }
+    return { nodes: created, skipped };
   }
 
   /** Archive hides the node and its subtree from the default canvas; restore brings it back. */

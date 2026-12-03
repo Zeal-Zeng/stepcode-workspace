@@ -1,4 +1,4 @@
-import type { CanvasNodeStatus, WorkspaceStatus } from "@step-workspace/contracts";
+import type { CanvasNodeStatus, ExternalSessionProvider, WorkspaceStatus } from "@step-workspace/contracts";
 import type { ConnectionState } from "../state/workspace";
 
 export const sessionStatusLabels: Record<CanvasNodeStatus, string> = {
@@ -26,6 +26,11 @@ export const connectionLabels: Record<ConnectionState, string> = {
   connecting: "连接中",
   reconnecting: "重连中",
   offline: "未连接",
+};
+
+export const externalProviderLabels: Record<ExternalSessionProvider, string> = {
+  "claude-code": "Claude Code",
+  opencode: "OpenCode",
 };
 
 export function isActive(status: CanvasNodeStatus): boolean {
