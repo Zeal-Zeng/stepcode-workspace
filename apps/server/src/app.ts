@@ -100,6 +100,13 @@ export function resolveStepCodeBinary(): string {
   return existsSync(localBinary) ? localBinary : "step";
 }
 
+function envDuration(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
 export interface CreateAppOptions {
   runner?: AgentRunner;
   adapter?: StepCodeAdapter;
@@ -123,7 +130,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     startupTimeoutMs: 15_000,
     shutdownTimeoutMs: 5_000,
   });
-  const simpleRuntime = new SimpleSessionRuntime(repository, adapter);
+  const runTimeoutMs = envDuration("WORKSPACE_RUN_TIMEOUT_MS", 30 * 60_000);
+  app.log.info({ stepcodeBinary: resolveStepCodeBinary(), runTimeoutMs }, "StepCode runtime configured");
+  const simpleRuntime = new SimpleSessionRuntime(repository, adapter, { runTimeoutMs });
   const externalSessionOptions = options.externalSessions ?? {};
   let activeRunner: AgentRunner;
   const runtime = new WorkspaceRuntime(repository, {
@@ -138,7 +147,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
         adapter,
         ...(process.env.WORKSPACE_MAIN_MODEL ? { mainModel: process.env.WORKSPACE_MAIN_MODEL } : {}),
         ...(process.env.WORKSPACE_CHILD_MODEL ? { childModel: process.env.WORKSPACE_CHILD_MODEL } : {}),
-        runTimeoutMs: 600_000,
+        runTimeoutMs,
       }));
 
   app.setErrorHandler((error, _request, reply) => {

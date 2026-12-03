@@ -55,8 +55,11 @@ pnpm dev
 
 ```bash
 STEPCODE_BINARY=/path/to/step
+WORKSPACE_RUN_TIMEOUT_MS=1800000  # 单次会话超时，默认 30 分钟
 WORKSPACE_AGENT_MODE=simulated     # 旧 Workflow 模拟器，仅测试使用
 ```
+
+未设置 `STEPCODE_BINARY` 时，API 会先按 `PATH` 查找 `step`，再回退到 `~/.stepcode/bin/step`。
 
 默认操作流程：创建 Workspace → 新建会话 → 查看结果 → 按需新建子会话。
 

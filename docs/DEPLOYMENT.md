@@ -360,11 +360,20 @@ kill "$(cat .tmp/server.pid)" "$(cat .tmp/web.pid)"
 
 ### 12.5 StepCode 前置条件
 
-远端目前没有 `step` 可执行文件。`@step-harness/coding-agent` 在公网 npm 和内部 npm 源均返回 404；本地安装为 `darwin-arm64` 二进制，不能直接复制到 Linux x86_64。
+远端 `step` 安装在 `~/.stepcode/bin/step`，但 API 进程的 `PATH` 不一定包含该目录。API 会按以下顺序解析：
 
-因此当前部署只验证了 Web、REST API 和代理链路；创建真实 Session 仍会因缺少 `step` 失败。启用真实会话前需要：
+1. `STEPCODE_BINARY`；
+2. `PATH` 中的 `step`；
+3. `~/.stepcode/bin/step`。
 
-1. 在远端安装与 `packages/stepcode-adapter` RPC 协议兼容的 Linux `step`。
-2. 在远端完成 StepCode 登录，或显式配置 `STEPCODE_BINARY` 指向可用二进制。
-3. 不要将 `~/.stepcode/auth.json`、`step-login.json` 或其他凭据提交到 Git 仓库。
+如需显式指定，启动 API 时设置：
+
+```bash
+STEPCODE_BINARY=/home/developer/.stepcode/bin/step
+WORKSPACE_RUN_TIMEOUT_MS=1800000
+```
+
+`WORKSPACE_RUN_TIMEOUT_MS` 控制单次会话最长执行时间，默认 30 分钟。长查询工具仍受 StepCode 自身的命令超时限制。
+
+不要将 `~/.stepcode/auth.json`、`step-login.json` 或其他凭据提交到 Git 仓库。
 
