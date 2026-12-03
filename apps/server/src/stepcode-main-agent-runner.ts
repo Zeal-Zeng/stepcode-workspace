@@ -71,6 +71,7 @@ export interface StepCodeMainAgentRunnerOptions {
   adapter: StepCodeAdapter;
   mainModel?: string;
   childModel?: string;
+  /** Max time without a StepCode event; 0 disables the idle timeout. */
   runTimeoutMs?: number;
 }
 
@@ -174,39 +175,49 @@ export class StepCodeMainAgentRunner implements AgentRunner {
     const events: StepCodeEvent[] = [];
     let replaying = true;
     let settled = false;
-    let failure: unknown;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe = () => {};
     const timeout = this.options.runTimeoutMs ?? 600_000;
-
-    const done = new Promise<string>((resolve, reject) => {
-      const unsubscribe = session.subscribe((event) => {
-        if (replaying) return;
-        events.push(event);
-        if (event.type === "agent_settled") {
-          settled = true;
-          if (timer) clearTimeout(timer);
-          unsubscribe();
-          resolve(assistantText(events));
-        }
-        if (event.type === "session_failed") {
-          failure = event.payload;
-          if (timer) clearTimeout(timer);
-          unsubscribe();
-          reject(new Error(`StepCode session failed: ${JSON.stringify(failure)}`));
-        }
-      });
-      replaying = false;
+    let resolve!: (value: string) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<string>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    const armTimeout = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      if (timeout <= 0) return;
       timer = setTimeout(() => {
         unsubscribe();
-        reject(new Error(`StepCode run timed out after ${timeout}ms`));
+        reject(new Error(`StepCode run idle for ${timeout}ms`));
       }, timeout);
-      session.send({ type: "prompt", message: prompt }).catch((error) => {
-        if (timer) clearTimeout(timer);
+    };
+
+    unsubscribe = session.subscribe((event) => {
+      if (replaying) return;
+      armTimeout();
+      events.push(event);
+      if (event.type === "agent_settled") {
+        settled = true;
+        clearTimeout(timer);
         unsubscribe();
-        reject(error);
-      });
+        resolve(assistantText(events));
+      }
+      if (event.type === "session_failed") {
+        clearTimeout(timer);
+        unsubscribe();
+        reject(new Error(`StepCode session failed: ${JSON.stringify(event.payload)}`));
+      }
     });
-    const text = await done;
+    replaying = false;
+    armTimeout();
+    session.send({ type: "prompt", message: prompt }).catch((error) => {
+      clearTimeout(timer);
+      unsubscribe();
+      reject(error);
+    });
+    const text = await promise;
     if (!settled) throw new Error("StepCode run ended without settlement");
     return text;
   }

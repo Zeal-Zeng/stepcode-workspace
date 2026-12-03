@@ -373,7 +373,7 @@ STEPCODE_BINARY=/home/developer/.stepcode/bin/step
 WORKSPACE_RUN_TIMEOUT_MS=1800000
 ```
 
-`WORKSPACE_RUN_TIMEOUT_MS` 控制单次会话最长执行时间，默认 30 分钟。长查询工具仍受 StepCode 自身的命令超时限制。
+`WORKSPACE_RUN_TIMEOUT_MS` 控制 StepCode 多久没有事件就中止，默认 30 分钟；设为 `0` 可关闭该超时。只要 StepCode 还在发消息或工具事件，就不会因为总时长被中止。单条工具命令仍受 StepCode 自身的命令超时限制。
 
 不要将 `~/.stepcode/auth.json`、`step-login.json` 或其他凭据提交到 Git 仓库。
 

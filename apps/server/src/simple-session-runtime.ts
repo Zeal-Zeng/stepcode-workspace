@@ -12,6 +12,7 @@ import { createId } from "./ids.ts";
 import type { InMemoryWorkspaceRepository } from "./repository.ts";
 
 export interface SimpleSessionRuntimeOptions {
+  /** Max time without a StepCode event; 0 disables the idle timeout. */
   runTimeoutMs?: number;
   maxChildrenPerNode?: number;
   maxNodesPerWorkspace?: number;
@@ -306,49 +307,61 @@ export class SimpleSessionRuntime {
     const events: StepCodeEvent[] = [];
     let replaying = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe = () => {};
     const timeout = this.options.runTimeoutMs ?? 600_000;
-
-    const done = new Promise<string>((resolvePromise, reject) => {
-      const unsubscribe = session.subscribe((event) => {
-        if (replaying) return;
-        events.push(event);
-        if (event.type === "message_end") {
-          const message = event.payload.message;
-          if (typeof message === "object" && message !== null && (message as { role?: unknown }).role === "assistant") {
-            this.appendMessage(workspaceId, nodeId, this.message("assistant", assistantDisplayText(messageContent(message))));
-          }
-        }
-        if (event.type === "tool_execution_start") {
-          const toolName = typeof event.payload.toolName === "string" ? event.payload.toolName : "tool";
-          this.appendMessage(workspaceId, nodeId, this.message("tool", `Running ${toolName}`, undefined, toolName));
-        }
-        if (event.type === "tool_execution_end") {
-          const toolName = typeof event.payload.toolName === "string" ? event.payload.toolName : "tool";
-          this.appendMessage(workspaceId, nodeId, this.message("tool", `${toolName} finished`, undefined, toolName));
-        }
-        if (event.type === "agent_settled") {
-          if (timer) clearTimeout(timer);
-          unsubscribe();
-          resolvePromise(assistantText(events));
-        }
-        if (event.type === "session_failed") {
-          if (timer) clearTimeout(timer);
-          unsubscribe();
-          reject(new Error(`StepCode session failed: ${JSON.stringify(event.payload)}`));
-        }
-      });
-      replaying = false;
+    let resolve!: (value: string) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<string>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    const armTimeout = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      if (timeout <= 0) return;
       timer = setTimeout(() => {
         unsubscribe();
-        reject(new Error(`Session timed out after ${timeout}ms`));
+        reject(new Error(`Session idle for ${timeout}ms`));
       }, timeout);
-      session.send({ type: "prompt", message: prompt }).catch((error) => {
-        if (timer) clearTimeout(timer);
+    };
+
+    unsubscribe = session.subscribe((event) => {
+      if (replaying) return;
+      armTimeout();
+      events.push(event);
+      if (event.type === "message_end") {
+        const message = event.payload.message;
+        if (typeof message === "object" && message !== null && (message as { role?: unknown }).role === "assistant") {
+          this.appendMessage(workspaceId, nodeId, this.message("assistant", assistantDisplayText(messageContent(message))));
+        }
+      }
+      if (event.type === "tool_execution_start") {
+        const toolName = typeof event.payload.toolName === "string" ? event.payload.toolName : "tool";
+        this.appendMessage(workspaceId, nodeId, this.message("tool", `Running ${toolName}`, undefined, toolName));
+      }
+      if (event.type === "tool_execution_end") {
+        const toolName = typeof event.payload.toolName === "string" ? event.payload.toolName : "tool";
+        this.appendMessage(workspaceId, nodeId, this.message("tool", `${toolName} finished`, undefined, toolName));
+      }
+      if (event.type === "agent_settled") {
+        clearTimeout(timer);
         unsubscribe();
-        reject(error);
-      });
+        resolve(assistantText(events));
+      }
+      if (event.type === "session_failed") {
+        clearTimeout(timer);
+        unsubscribe();
+        reject(new Error(`StepCode session failed: ${JSON.stringify(event.payload)}`));
+      }
     });
-    return done;
+    replaying = false;
+    armTimeout();
+    session.send({ type: "prompt", message: prompt }).catch((error) => {
+      clearTimeout(timer);
+      unsubscribe();
+      reject(error);
+    });
+    return promise;
   }
 
   private spawnChildren(workspaceId: Id, parentNodeId: Id, children: AgentSessionResult["childSessions"]): void {

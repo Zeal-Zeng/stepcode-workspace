@@ -104,7 +104,7 @@ function envDuration(name: string, fallback: number): number {
   const raw = process.env[name];
   if (!raw) return fallback;
   const value = Number(raw);
-  return Number.isFinite(value) && value > 0 ? value : fallback;
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
 export interface CreateAppOptions {
@@ -131,7 +131,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     shutdownTimeoutMs: 5_000,
   });
   const runTimeoutMs = envDuration("WORKSPACE_RUN_TIMEOUT_MS", 30 * 60_000);
-  app.log.info({ stepcodeBinary: resolveStepCodeBinary(), runTimeoutMs }, "StepCode runtime configured");
+  app.log.info({ stepcodeBinary: resolveStepCodeBinary(), runIdleTimeoutMs: runTimeoutMs }, "StepCode runtime configured");
   const simpleRuntime = new SimpleSessionRuntime(repository, adapter, { runTimeoutMs });
   const externalSessionOptions = options.externalSessions ?? {};
   let activeRunner: AgentRunner;

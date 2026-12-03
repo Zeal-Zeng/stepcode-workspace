@@ -55,7 +55,7 @@ pnpm dev
 
 ```bash
 STEPCODE_BINARY=/path/to/step
-WORKSPACE_RUN_TIMEOUT_MS=1800000  # 单次会话超时，默认 30 分钟
+WORKSPACE_RUN_TIMEOUT_MS=1800000  # 无事件超时，默认 30 分钟；0 表示不超时
 WORKSPACE_AGENT_MODE=simulated     # 旧 Workflow 模拟器，仅测试使用
 ```
 

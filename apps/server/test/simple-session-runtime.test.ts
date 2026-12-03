@@ -62,6 +62,59 @@ class ScriptedAdapter implements StepCodeAdapter {
   }
 }
 
+class PacedSession implements StepCodeSessionHandle {
+  private readonly listeners = new Set<(event: StepCodeEvent) => void>();
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+
+  constructor(readonly id: string) {}
+
+  async send(command: StepCodeCommand): Promise<void> {
+    if (command.type !== "prompt") return;
+    this.later(() => this.emit({ type: "agent_start", payload: {} }), 60);
+    this.later(() => this.emit({
+      type: "message_end",
+      payload: { message: { role: "assistant", content: JSON.stringify({ summary: "slow completed", childSessions: [] }) } },
+    }), 60);
+    this.later(() => this.emit({ type: "agent_settled", payload: {} }), 120);
+  }
+
+  subscribe(listener: (event: StepCodeEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  async close(): Promise<void> {
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers.clear();
+    this.listeners.clear();
+  }
+
+  private later(action: () => void, delay: number): void {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      action();
+    }, delay);
+    this.timers.add(timer);
+  }
+
+  private emit(event: StepCodeEvent): void {
+    for (const listener of this.listeners) listener(event);
+  }
+}
+
+class PacedAdapter implements StepCodeAdapter {
+  readonly name = "paced";
+  private counter = 0;
+
+  async startSession(): Promise<StepCodeSessionHandle> {
+    return new PacedSession(`paced-${++this.counter}`);
+  }
+
+  async healthCheck(): Promise<{ ok: boolean; version: string }> {
+    return { ok: true, version: "paced-1" };
+  }
+}
+
 function createRuntime(): { runtime: SimpleSessionRuntime; repository: InMemoryWorkspaceRepository; rootPath: string } {
   const repository = new InMemoryWorkspaceRepository();
   const runtime = new SimpleSessionRuntime(repository, new ScriptedAdapter(), { runTimeoutMs: 1000 });
@@ -70,6 +123,27 @@ function createRuntime(): { runtime: SimpleSessionRuntime; repository: InMemoryW
 }
 
 describe("SimpleSessionRuntime", () => {
+  it("does not time out while StepCode keeps emitting events", async () => {
+    const repository = new InMemoryWorkspaceRepository();
+    const runtime = new SimpleSessionRuntime(repository, new PacedAdapter(), { runTimeoutMs: 100 });
+    const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-idle-test-"));
+    vi.useFakeTimers();
+    try {
+      const workspace = repository.createWorkspace({ name: "Idle", rootPath });
+      const node = runtime.createNode(workspace.workspace.id, "slow task");
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(60);
+      await vi.advanceTimersByTimeAsync(60);
+
+      const updated = repository.getView(workspace.workspace.id).canvasNodes.find((candidate) => candidate.id === node.id)!;
+      expect(updated.status).toBe("completed");
+      expect(updated.summary).toBe("slow completed");
+    } finally {
+      vi.useRealTimers();
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
   it("creates a root session and automatically derives a child with handoff context", async () => {
     const { runtime, repository, rootPath } = createRuntime();
     try {
