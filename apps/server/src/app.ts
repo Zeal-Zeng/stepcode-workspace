@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import cors from "@fastify/cors";
@@ -90,6 +91,15 @@ function normalizeWorkspaceRoot(rootPath: string): string {
   return expanded;
 }
 
+export function resolveStepCodeBinary(): string {
+  const configured = process.env.STEPCODE_BINARY?.trim();
+  if (configured) {
+    return configured.startsWith("~/") ? join(homedir(), configured.slice(2)) : configured;
+  }
+  const localBinary = join(homedir(), ".stepcode", "bin", process.platform === "win32" ? "step.exe" : "step");
+  return existsSync(localBinary) ? localBinary : "step";
+}
+
 export interface CreateAppOptions {
   runner?: AgentRunner;
   adapter?: StepCodeAdapter;
@@ -108,7 +118,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     options.dataFile ?? (process.env.NODE_ENV === "test" ? undefined : defaultDataFile),
   );
   const adapter = options.adapter ?? createRpcStepCodeAdapter({
-    executable: process.env.STEPCODE_BINARY ?? "step",
+    executable: resolveStepCodeBinary(),
     commandTimeoutMs: 120_000,
     startupTimeoutMs: 15_000,
     shutdownTimeoutMs: 5_000,
