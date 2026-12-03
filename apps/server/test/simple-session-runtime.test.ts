@@ -16,9 +16,13 @@ class ScriptedSession implements StepCodeSessionHandle {
   constructor(
     readonly id: string,
     private readonly response: unknown,
+    private readonly prompts?: string[],
   ) {}
 
-  async send(_command: StepCodeCommand): Promise<void> {
+  async send(command: StepCodeCommand): Promise<void> {
+    if (command.type === "prompt" && typeof command.message === "string") {
+      this.prompts?.push(command.message);
+    }
     const events: StepCodeEvent[] = [
       { type: "agent_start", payload: {} },
       { type: "message_end", payload: { message: { role: "assistant", content: JSON.stringify(this.response) } } },
@@ -43,13 +47,14 @@ class ScriptedSession implements StepCodeSessionHandle {
 
 class ScriptedAdapter implements StepCodeAdapter {
   readonly name = "scripted";
+  readonly prompts: string[] = [];
   private counter = 0;
 
   async startSession(options: StartSessionOptions): Promise<StepCodeSessionHandle> {
     const response = options.role === "child"
       ? { summary: "child completed", childSessions: [] }
       : { summary: "root completed", childSessions: [{ prompt: " investigate the child problem" }] };
-    return new ScriptedSession(`scripted-${++this.counter}`, response);
+    return new ScriptedSession(`scripted-${++this.counter}`, response, this.prompts);
   }
 
   async healthCheck(): Promise<{ ok: boolean; version: string }> {
@@ -102,6 +107,38 @@ describe("SimpleSessionRuntime", () => {
       expect(updated.stepSessionId).toBe(before.stepSessionId);
       expect(updated.messages.map((message) => message.role)).toEqual(["user", "assistant", "user", "assistant"]);
       expect(updated.messages[2]?.content).toBe("Follow-up question");
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("re-injects handoff and history when the live StepCode session is lost", async () => {
+    const { runtime, repository, rootPath } = createRuntime();
+    try {
+      const workspace = repository.createWorkspace({ name: "Lost session", rootPath });
+      const workspaceId = workspace.workspace.id;
+      runtime.createNode(workspaceId, "Inspect the project");
+
+      await vi.waitFor(() => {
+        const nodes = repository.getView(workspaceId).canvasNodes;
+        expect(nodes).toHaveLength(2);
+        expect(nodes.every((node) => node.status === "completed")).toBe(true);
+      });
+
+      const child = repository.getView(workspaceId).canvasNodes.find((node) => node.parentNodeId)!;
+      expect(child.stepSessionId).not.toBeNull();
+      expect(child.handoffSummary).toContain("Parent task: Inspect the project");
+
+      const adapter = new ScriptedAdapter();
+      const restarted = new SimpleSessionRuntime(repository, adapter, { runTimeoutMs: 1000 });
+      await restarted.sendMessage(workspaceId, child.id, "你得到了啥上下文？");
+
+      const prompt = adapter.prompts[adapter.prompts.length - 1] ?? "";
+      expect(prompt).toContain("Handoff context from parent:");
+      expect(prompt).toContain("Parent task: Inspect the project");
+      expect(prompt).toContain("Parent result: root completed");
+      expect(prompt).toContain("Previous conversation:");
+      expect(prompt).toContain("investigate the child problem");
     } finally {
       rmSync(rootPath, { recursive: true, force: true });
     }

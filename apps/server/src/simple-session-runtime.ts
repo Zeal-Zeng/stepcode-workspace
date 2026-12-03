@@ -109,6 +109,8 @@ export class SimpleSessionRuntime {
 
     this.appendMessage(workspaceId, nodeId, this.message("user", cleanText));
     this.runningNodes.add(nodeId);
+    // The in-memory session can be gone after an API restart; rebuild context from the node.
+    const hadSession = this.sessions.has(nodeId);
     let session = this.sessions.get(nodeId);
     try {
       if (!session) {
@@ -117,7 +119,7 @@ export class SimpleSessionRuntime {
       }
       this.updateNode(workspaceId, nodeId, { status: "running", error: null }, "canvas.node_started");
       const latest = this.getNode(workspaceId, nodeId);
-      const prompt = this.buildFollowUpPrompt(latest, cleanText, !node.stepSessionId);
+      const prompt = this.buildFollowUpPrompt(latest, cleanText, !hadSession);
       const resultText = await this.runSession(session, prompt, workspaceId, nodeId);
       const result = this.parseResult(resultText);
       this.updateNode(workspaceId, nodeId, { status: "completed", summary: result.summary }, "canvas.node_completed");
@@ -222,12 +224,14 @@ export class SimpleSessionRuntime {
     const history = includeHistory
       ? node.messages.map((message) => `${message.role}: ${message.content}`).join("\n\n")
       : "";
+    const handoff = node.handoffSummary ? `Handoff context from parent:\n${node.handoffSummary}` : "";
     return [
       "Continue this Step Workspace session.",
       "Answer the user's new message directly. Do not create a workflow.",
       "If independent child sessions would help, you may request them in childSessions.",
       "Return ONLY valid JSON with this shape:",
       JSON.stringify({ summary: "concise result", childSessions: [{ prompt: "independent child task" }] }),
+      handoff,
       history ? `Previous conversation:\n${history}` : "",
       `New user message:\n${text}`,
     ].filter(Boolean).join("\n\n");
