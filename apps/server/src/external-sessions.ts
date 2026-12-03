@@ -35,7 +35,6 @@ export interface ImportedExternalSession {
   updatedAt: string;
 }
 
-const DEFAULT_MAX_SESSIONS = 200;
 const DEFAULT_MAX_MESSAGES = 400;
 
 export async function listExternalSessions(
@@ -113,7 +112,7 @@ function claudeCandidateFiles(rootPath: string, options: ExternalSessionStoreOpt
   }
   return files
     .sort((a, b) => fileMtime(b) - fileMtime(a))
-    .slice(0, options.maxSessions ?? DEFAULT_MAX_SESSIONS);
+    .slice(0, options.maxSessions ?? Number.POSITIVE_INFINITY);
 }
 
 async function listClaudeSessions(
@@ -306,7 +305,7 @@ async function listOpencodeSessions(
       WHERE s.directory = ? AND s.time_archived IS NULL
       ORDER BY s.time_updated DESC
       LIMIT ?
-    `).all(rootPath, options.maxSessions ?? DEFAULT_MAX_SESSIONS) as Array<{
+    `).all(rootPath, options.maxSessions ?? -1) as Array<{
       id: string;
       title: string;
       time_created: number;
