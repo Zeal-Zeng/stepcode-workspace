@@ -14,6 +14,16 @@ describe("api client", () => {
     }));
   });
 
+  it("patches a node title", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ node: { id: "node_1", title: "New title" } }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(api.renameNode("ws_1", "node_1", "New title")).resolves.toEqual({ node: { id: "node_1", title: "New title" } });
+    expect(fetchMock).toHaveBeenCalledWith("/api/workspaces/ws_1/nodes/node_1/title", expect.objectContaining({
+      method: "PATCH",
+      body: JSON.stringify({ title: "New title" }),
+    }));
+  });
+
   it("surfaces the protocol error code", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ code: "not_found", message: "Missing workspace" }), { status: 404 })));
     await expect(api.getWorkspace("missing")).rejects.toMatchObject({ name: "ApiRequestError", code: "not_found", message: "Missing workspace" });

@@ -251,6 +251,16 @@ export function useWorkspace() {
     if (response) upsertNode(response.node);
   }, [mutate, upsertNode]);
 
+  const renameNode = useCallback(async (nodeId: string, title: string) => {
+    const response = await mutate(
+      (id) => api.renameNode(id, nodeId, title),
+      "修改标题失败",
+      "标题已更新",
+    );
+    if (response) upsertNode(response.node);
+    return response !== null;
+  }, [mutate, upsertNode]);
+
   const sendNodeMessage = useCallback(async (nodeId: string, message: string) => {
     const response = await mutate((id) => api.sendNodeMessage(id, nodeId, message), "发送消息失败");
     if (response) upsertNode(response.node);
@@ -299,7 +309,7 @@ export function useWorkspace() {
 
   return {
     workspaces, selectedId, view, eventState, connection, loading, refreshing, error, pending, notice,
-    setNotice, setError, selectWorkspace: select, createWorkspace, createNode, stopNode, setNodeArchived, sendNodeMessage,
+    setNotice, setError, selectWorkspace: select, createWorkspace, createNode, stopNode, setNodeArchived, renameNode, sendNodeMessage,
     listExternalSessions, importExternalSessions,
     refresh: manualRefresh, reload,
   };

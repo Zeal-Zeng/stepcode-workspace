@@ -342,6 +342,7 @@ export class InMemoryWorkspaceRepository {
       case "canvas.node_completed":
       case "canvas.node_failed":
       case "canvas.node_stopped":
+      case "canvas.node_renamed":
       case "canvas.node_archived":
       case "canvas.node_restored": {
         const node = payload.node as WorkspaceView["canvasNodes"][number];

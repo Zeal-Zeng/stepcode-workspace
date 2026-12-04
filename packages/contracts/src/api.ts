@@ -78,6 +78,10 @@ export interface ImportExternalSessionsInput {
   }>;
 }
 
+export interface RenameCanvasNodeInput {
+  title: string;
+}
+
 export interface ImportExternalSessionsResponse {
   nodes: CanvasNode[];
   skipped: number;

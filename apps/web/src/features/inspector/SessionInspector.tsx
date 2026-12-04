@@ -109,14 +109,28 @@ interface Props {
   onArchive: (node: CanvasNode, archived: boolean) => void;
   onSelect: (id: string) => void;
   onSend: (node: CanvasNode, message: string) => Promise<boolean>;
+  onRename: (node: CanvasNode, title: string) => Promise<boolean>;
 }
 
-export function SessionInspector({ node, nodes, pending, open, onClose, onChild, onStop, onArchive, onSelect, onSend }: Props) {
+export function SessionInspector({ node, nodes, pending, open, onClose, onChild, onStop, onArchive, onSelect, onSend, onRename }: Props) {
   const [draft, setDraft] = useState("");
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
   const messageCount = node?.messages.length ?? 0;
 
   useEffect(() => { setDraft(""); }, [node?.id]);
+  useEffect(() => {
+    setEditingTitle(false);
+    setTitleDraft("");
+  }, [node?.id]);
+
+  useEffect(() => {
+    if (!editingTitle) return;
+    titleInputRef.current?.focus();
+    titleInputRef.current?.select();
+  }, [editingTitle]);
 
   useEffect(() => {
     const list = scrollRef.current;
@@ -153,6 +167,21 @@ export function SessionInspector({ node, nodes, pending, open, onClose, onChild,
     if (await onSend(node, text)) setDraft("");
   };
 
+  const beginTitleEdit = () => {
+    setTitleDraft(node.title);
+    setEditingTitle(true);
+  };
+
+  const saveTitle = async () => {
+    const title = titleDraft.trim();
+    if (!title) return;
+    if (title === node.title) {
+      setEditingTitle(false);
+      return;
+    }
+    if (await onRename(node, title)) setEditingTitle(false);
+  };
+
   return (
     <aside className={className} aria-label="会话详情">
       <InspectorResizer />
@@ -161,7 +190,38 @@ export function SessionInspector({ node, nodes, pending, open, onClose, onChild,
           <span className={`status-pill status-${node.status}`}><span className="status-dot" />{sessionStatusLabels[node.status]}</span>
           <button className="icon-btn small" onClick={onClose} aria-label="关闭详情" title="关闭 (Esc)">✕</button>
         </div>
-        <h2 title={node.title}>{node.title}</h2>
+        <div className="inspector-title-row">
+          {editingTitle ? (
+            <>
+              <input
+                ref={titleInputRef}
+                className="title-input"
+                value={titleDraft}
+                maxLength={80}
+                disabled={pending}
+                onChange={(event) => setTitleDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    void saveTitle();
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setEditingTitle(false);
+                  }
+                }}
+                aria-label="会话标题"
+              />
+              <button className="btn small" onClick={() => void saveTitle()} disabled={pending || !titleDraft.trim()}>保存</button>
+              <button className="icon-btn small" onClick={() => setEditingTitle(false)} aria-label="取消修改标题" title="取消">✕</button>
+            </>
+          ) : (
+            <>
+              <h2 title={`${node.title}（双击修改）`} onDoubleClick={beginTitleEdit}>{node.title}</h2>
+              <button className="icon-btn small title-edit" onClick={beginTitleEdit} aria-label="修改会话标题" title="修改标题（也可双击标题）">✎</button>
+            </>
+          )}
+        </div>
         {node.origin && (
           <p className="inspector-origin">
             导入自 <span className={`import-source ${node.origin.provider}`}>{externalProviderLabels[node.origin.provider]}</span>

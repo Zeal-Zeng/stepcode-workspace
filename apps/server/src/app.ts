@@ -70,6 +70,10 @@ const sendNodeMessageSchema = z.object({
   message: z.string().trim().min(1),
 });
 
+const renameNodeSchema = z.object({
+  title: z.string().trim().min(1).max(80),
+});
+
 const archiveNodeSchema = z.object({
   archived: z.boolean(),
 });
@@ -240,6 +244,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     const { id, nodeId } = request.params as { id: string; nodeId: string };
     const input = sendNodeMessageSchema.parse(request.body);
     return { node: await simpleRuntime.sendMessage(id, nodeId, input.message) };
+  });
+
+  app.patch("/api/workspaces/:id/nodes/:nodeId/title", async (request) => {
+    const { id, nodeId } = request.params as { id: string; nodeId: string };
+    const input = renameNodeSchema.parse(request.body);
+    return { node: simpleRuntime.renameNode(id, nodeId, input.title) };
   });
 
   app.post("/api/workspaces/:id/goal", async (request) => {

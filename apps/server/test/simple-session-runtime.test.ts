@@ -52,8 +52,8 @@ class ScriptedAdapter implements StepCodeAdapter {
 
   async startSession(options: StartSessionOptions): Promise<StepCodeSessionHandle> {
     const response = options.role === "child"
-      ? { summary: "child completed", childSessions: [] }
-      : { summary: "root completed", childSessions: [{ prompt: " investigate the child problem" }] };
+      ? { title: "Child result title", summary: "child completed", childSessions: [] }
+      : { title: "Root result title", summary: "root completed", childSessions: [{ prompt: " investigate the child problem" }] };
     return new ScriptedSession(`scripted-${++this.counter}`, response, this.prompts);
   }
 
@@ -231,6 +231,60 @@ describe("SimpleSessionRuntime", () => {
       expect(child.parentNodeId).toBe(root.id);
       expect(child.handoffSummary).toContain("Root task");
       expect(child.handoffSummary).toContain("root completed");
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the agent title and never overwrites a manual rename", async () => {
+    const { runtime, repository, rootPath } = createRuntime();
+    try {
+      const workspace = repository.createWorkspace({ name: "Titles", rootPath });
+      const workspaceId = workspace.workspace.id;
+      const root = runtime.createNode(workspaceId, "A very long original prompt");
+
+      await vi.waitFor(() => {
+        expect(repository.getView(workspaceId).canvasNodes[0]?.status).toBe("completed");
+      });
+      let node = repository.getView(workspaceId).canvasNodes.find((candidate) => candidate.id === root.id)!;
+      expect(node.title).toBe("Root result title");
+      expect(node.titleSource).toBe("agent");
+
+      const renamed = runtime.renameNode(workspaceId, root.id, "  我手动改的标题  ");
+      expect(renamed.title).toBe("我手动改的标题");
+      expect(renamed.titleSource).toBe("user");
+
+      await runtime.sendMessage(workspaceId, root.id, "Follow-up");
+      node = repository.getView(workspaceId).canvasNodes.find((candidate) => candidate.id === root.id)!;
+      expect(node.title).toBe("我手动改的标题");
+      expect(node.titleSource).toBe("user");
+      expect(repository.getEvents(workspaceId).map((event) => event.type)).toContain("canvas.node_renamed");
+
+      expect(() => runtime.renameNode(workspaceId, root.id, "   ")).toThrow(/Title is required/);
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the imported title instead of replacing it with an agent title", async () => {
+    const { runtime, repository, rootPath } = createRuntime();
+    try {
+      const workspace = repository.createWorkspace({ name: "Imported", rootPath });
+      const workspaceId = workspace.workspace.id;
+      const [imported] = runtime.importNodes(workspaceId, [{
+        title: "Original imported title",
+        prompt: "Imported prompt",
+        summary: "Imported summary",
+        messages: [],
+        origin: { provider: "claude-code", sessionId: "session-1", cwd: rootPath },
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }]).nodes;
+
+      await runtime.sendMessage(workspaceId, imported!.id, "Continue");
+      const node = repository.getView(workspaceId).canvasNodes.find((candidate) => candidate.id === imported!.id)!;
+      expect(node.title).toBe("Original imported title");
+      expect(node.titleSource).toBe("import");
     } finally {
       rmSync(rootPath, { recursive: true, force: true });
     }

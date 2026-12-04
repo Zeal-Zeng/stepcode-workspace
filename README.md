@@ -63,6 +63,8 @@ WORKSPACE_AGENT_MODE=simulated     # 旧 Workflow 模拟器，仅测试使用
 
 默认操作流程：创建 Workspace → 新建会话 → 查看结果 → 按需新建子会话。
 
+会话标题：在 Inspector 中点击标题旁的 ✎ 或双击标题即可手动修改（Enter 保存，Esc 取消）。新会话首个回合完成后，Agent 返回的 `title` 会自动替换默认的提示词标题；手动改名优先，导入会话保留来源标题。
+
 Workspace、会话节点和事件会持久化到：
 
 ```text
@@ -133,6 +135,7 @@ Demo 仅使用本地模拟数据，不连接真实 StepCode、模型、账号或
 - `apps/server`：Fastify REST/WebSocket、内存 Workspace 仓库、会话树运行时、父子 Session handoff、Agent 自动派生
 - `apps/web`：React + React Flow 会话画布、新建根/子会话、节点 Inspector 和实时事件同步
 - 会话树自动派生与手动子会话已通过回归测试
+- 会话标题支持手动重命名和 Agent 自动总结，手动标题不会被覆盖
 - 真实 StepCode 根会话和手动子会话已通过浏览器联调
 
 当前限制：

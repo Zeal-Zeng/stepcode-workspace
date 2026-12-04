@@ -34,9 +34,12 @@ export interface ImportNodesResult {
 }
 
 interface AgentSessionResult {
+  title: string | null;
   summary: string;
   childSessions: Array<{ prompt: string }>;
 }
+
+const MAX_TITLE_LENGTH = 80;
 
 export class SimpleSessionRuntime {
   private readonly sessions = new Map<Id, StepCodeSessionHandle>();
@@ -69,7 +72,8 @@ export class SimpleSessionRuntime {
       id: createId("node"),
       workspaceId,
       parentNodeId: parentNodeId ?? null,
-      title: cleanPrompt.split("\n")[0]!.slice(0, 80),
+      title: cleanPrompt.split("\n")[0]!.slice(0, MAX_TITLE_LENGTH),
+      titleSource: "prompt",
       prompt: cleanPrompt,
       status: "starting",
       stepSessionId: null,
@@ -107,12 +111,13 @@ export class SimpleSessionRuntime {
 
     const created: CanvasNode[] = [];
     for (const input of unique) {
-      const title = input.title.trim().slice(0, 80) || "导入的会话";
+      const title = input.title.trim().slice(0, MAX_TITLE_LENGTH) || "导入的会话";
       const node: CanvasNode = {
         id: createId("node"),
         workspaceId,
         parentNodeId: null,
         title,
+        titleSource: "import",
         prompt: input.prompt || title,
         status: "completed",
         stepSessionId: null,
@@ -183,7 +188,12 @@ export class SimpleSessionRuntime {
       const prompt = this.buildFollowUpPrompt(latest, cleanText, !hadSession);
       const resultText = await this.runSession(session, prompt, workspaceId, nodeId);
       const result = this.parseResult(resultText);
-      this.updateNode(workspaceId, nodeId, { status: "completed", summary: result.summary }, "canvas.node_completed");
+      const current = this.getNode(workspaceId, nodeId);
+      this.updateNode(workspaceId, nodeId, {
+        status: "completed",
+        summary: result.summary,
+        ...this.autoTitlePatch(current, result.title),
+      }, "canvas.node_completed");
       this.spawnChildren(workspaceId, nodeId, result.childSessions);
       return this.getNode(workspaceId, nodeId);
     } catch (error) {
@@ -199,6 +209,20 @@ export class SimpleSessionRuntime {
     } finally {
       this.runningNodes.delete(nodeId);
     }
+  }
+
+  /** Rename a session node; a user rename is never overwritten by automatic titles. */
+  renameNode(workspaceId: Id, nodeId: Id, title: string): CanvasNode {
+    const node = this.getNode(workspaceId, nodeId);
+    const cleanTitle = normalizeTitle(title);
+    if (!cleanTitle) throw invalidInput("Title is required");
+    if (cleanTitle === node.title && node.titleSource === "user") return node;
+    return this.updateNode(
+      workspaceId,
+      nodeId,
+      { title: cleanTitle, titleSource: "user" },
+      "canvas.node_renamed",
+    );
   }
 
   stopNode(workspaceId: Id, nodeId: Id): CanvasNode {
@@ -244,17 +268,20 @@ export class SimpleSessionRuntime {
         "Complete the user's task directly. Do not create a workflow or a complex task graph.",
         "If independent child sessions would help, you may request them in childSessions.",
         "Return ONLY valid JSON with this shape:",
-        JSON.stringify({ summary: "concise result", childSessions: [{ prompt: "independent child task" }] }),
+        JSON.stringify({ title: "short session title", summary: "concise result", childSessions: [{ prompt: "independent child task" }] }),
+        "The title must be a concise label (max 80 characters) in the user's language.",
         node.handoffSummary ? `Handoff context from parent:\n${node.handoffSummary}` : "",
         `Your task:\n${node.prompt}`,
       ].filter(Boolean).join("\n\n");
 
       const text = await this.runSession(session, prompt, node.workspaceId, node.id);
       const result = this.parseResult(text);
+      const current = this.getNode(node.workspaceId, node.id);
       this.updateNode(node.workspaceId, node.id, {
         status: "completed",
         summary: result.summary,
         error: null,
+        ...this.autoTitlePatch(current, result.title),
       }, "canvas.node_completed");
       this.spawnChildren(node.workspaceId, node.id, result.childSessions);
     } catch (error) {
@@ -291,7 +318,8 @@ export class SimpleSessionRuntime {
       "Answer the user's new message directly. Do not create a workflow.",
       "If independent child sessions would help, you may request them in childSessions.",
       "Return ONLY valid JSON with this shape:",
-      JSON.stringify({ summary: "concise result", childSessions: [{ prompt: "independent child task" }] }),
+      JSON.stringify({ title: "short session title", summary: "concise result", childSessions: [{ prompt: "independent child task" }] }),
+      "The title must be a concise label (max 80 characters) in the user's language.",
       handoff,
       history ? `Previous conversation:\n${history}` : "",
       `New user message:\n${text}`,
@@ -371,12 +399,21 @@ export class SimpleSessionRuntime {
     }
   }
 
+  /** Automatic titles only replace the initial prompt-derived title, never user or imported titles. */
+  private autoTitlePatch(node: CanvasNode, title: string | null): Partial<CanvasNode> {
+    const source = node.titleSource ?? (node.origin ? "import" : "prompt");
+    if (source !== "prompt" || !title) return {};
+    const cleanTitle = normalizeTitle(title);
+    return cleanTitle ? { title: cleanTitle, titleSource: "agent" } : {};
+  }
+
   private parseResult(text: string): AgentSessionResult {
     const start = text.indexOf("{");
     const end = text.lastIndexOf("}");
     if (start >= 0 && end > start) {
       try {
         const parsed = JSON.parse(text.slice(start, end + 1)) as {
+          title?: unknown;
           summary?: unknown;
           childSessions?: unknown;
         };
@@ -388,6 +425,7 @@ export class SimpleSessionRuntime {
             })
           : [];
         return {
+          title: typeof parsed.title === "string" ? normalizeTitle(parsed.title) || null : null,
           summary: typeof parsed.summary === "string" && parsed.summary.trim()
             ? parsed.summary
             : text.slice(0, 2000),
@@ -397,7 +435,7 @@ export class SimpleSessionRuntime {
         // Fall through to plain-text result.
       }
     }
-    return { summary: text.slice(0, 2000) || "Session completed", childSessions: [] };
+    return { title: null, summary: text.slice(0, 2000) || "Session completed", childSessions: [] };
   }
 
   private message(role: CanvasMessage["role"], content: string, timestamp = new Date().toISOString(), toolName?: string): CanvasMessage {
@@ -425,13 +463,17 @@ export class SimpleSessionRuntime {
     workspaceId: Id,
     nodeId: Id,
     patch: Partial<CanvasNode>,
-    eventType: "canvas.node_started" | "canvas.node_progress" | "canvas.node_completed" | "canvas.node_failed" | "canvas.node_stopped" | "canvas.node_archived" | "canvas.node_restored",
+    eventType: "canvas.node_started" | "canvas.node_progress" | "canvas.node_completed" | "canvas.node_failed" | "canvas.node_stopped" | "canvas.node_renamed" | "canvas.node_archived" | "canvas.node_restored",
   ): CanvasNode {
     const current = this.getNode(workspaceId, nodeId);
     const node: CanvasNode = { ...current, ...patch, updatedAt: new Date().toISOString() };
     this.repository.appendEvent(workspaceId, eventType, { node });
     return node;
   }
+}
+
+function normalizeTitle(value: string): string {
+  return value.replace(/\s+/g, " ").trim().slice(0, MAX_TITLE_LENGTH);
 }
 
 function resolveWorkspaceRoot(rootPath: string): string {

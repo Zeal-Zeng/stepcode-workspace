@@ -180,6 +180,7 @@ export function App() {
         onArchive={(node, value) => void workspace.setNodeArchived(node.id, value)}
         onSelect={setSelectedNodeId}
         onSend={(node, message) => workspace.sendNodeMessage(node.id, message)}
+        onRename={(node, title) => workspace.renameNode(node.id, title)}
       />
 
       {sessionModal && (

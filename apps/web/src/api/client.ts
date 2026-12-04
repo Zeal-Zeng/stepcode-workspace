@@ -52,6 +52,11 @@ export const api = {
     post<{ node: CanvasNode }>(`/api/workspaces/${id}/nodes/${nodeId}/stop`),
   setNodeArchived: (id: string, nodeId: string, archived: boolean) =>
     post<{ node: CanvasNode }>(`/api/workspaces/${id}/nodes/${nodeId}/archive`, { archived }),
+  renameNode: (id: string, nodeId: string, title: string) =>
+    request<{ node: CanvasNode }>(`/api/workspaces/${id}/nodes/${nodeId}/title`, {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    }),
   sendNodeMessage: (id: string, nodeId: string, message: string) =>
     post<{ node: CanvasNode }>(`/api/workspaces/${id}/nodes/${nodeId}/messages`, { message }),
   getEvents: (id: string, after: number) =>

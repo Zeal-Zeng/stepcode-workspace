@@ -1184,6 +1184,15 @@ verify_completion
 
 这些工具由 Workspace Host 实现，Main Agent 通过 Tool Call 使用。
 
+### 22.5 会话画布节点标题
+
+- `CanvasNode.title` 是画布节点和 Inspector 显示的单行标题，最长 80 字符。
+- `CanvasNode.titleSource` 取 `prompt`、`import`、`agent` 或 `user`；旧数据缺失时按是否有 `origin` 分别视为 `prompt` 或 `import`。
+- 手动改名：`PATCH /api/workspaces/:id/nodes/:nodeId/title`，body `{ title: string }`，返回 `{ node }`，并写入 `canvas.node_renamed` 事件；改名后 `titleSource = "user"`。
+- 新建节点的初始标题取提示词首行，`titleSource = "prompt"`。首个回合完成后，如果 Agent 结构化输出包含非空 `title` 且标题仍为 `prompt` 来源，Host 自动替换并标记 `titleSource = "agent"`。
+- 导入节点使用来源会话标题，`titleSource = "import"`；用户手动改名后同样变为 `user`。
+- Agent 自动标题不会覆盖 `user` 或 `import` 来源的标题。
+
 ## 23. 安全、权限与人工审批
 
 ### 23.1 双层权限

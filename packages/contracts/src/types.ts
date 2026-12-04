@@ -261,11 +261,15 @@ export interface CanvasMessage {
   toolName?: string;
 }
 
+export type CanvasNodeTitleSource = "prompt" | "import" | "agent" | "user";
+
 export interface CanvasNode {
   id: Id;
   workspaceId: Id;
   parentNodeId: Id | null;
   title: string;
+  /** Where the current title came from. Absent on legacy nodes; treat as "prompt" unless imported. */
+  titleSource?: CanvasNodeTitleSource;
   prompt: string;
   status: CanvasNodeStatus;
   stepSessionId: string | null;
