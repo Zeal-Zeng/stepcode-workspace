@@ -16,6 +16,8 @@ Step Workspace 默认产品是一个简单的会话树画布：
 - Agent 可以在回合结束时请求派生独立子会话。
 - 不自动生成 Workflow，不维护复杂任务依赖。
 
+一个节点由一个执行引擎（Harness）驱动：`CanvasNode.harness` 取 `stepcode` 或 `opencode`，新节点默认取部署配置的引擎。Inspector 顶部显示「执行引擎」徽标。旧数据在加载时自动补全 `harness`，无需手动处理。
+
 ## 2. 用户操作
 
 1. 创建 Workspace，指定项目根目录。
@@ -70,7 +72,7 @@ Host 校验数量限制后自动创建子节点并执行。
 
 每个节点保存完整对话历史，包括 user、assistant 和 tool 消息。节点完成后 Session 保持活跃，用户可以在 Inspector 中继续发送消息，沿原会话上下文继续交流。
 
-Workspace、节点和事件持久化到 `~/.step-workspace/workspaces.json`，后端重启后自动恢复。StepCode 子进程不跨重启保活，恢复后继续聊天会基于节点历史重新建立会话。
+Workspace、节点和事件持久化到 `~/.step-workspace/workspaces.json`，后端重启后自动恢复。引擎侧会话不跨重启保活：每次运行（含追问）都基于节点历史新建会话，`harnessSessionId` 只记录最近一次的引擎会话 ID。追问沿用节点自身的引擎，子会话继承父节点的引擎。
 
 ## 6. 导入外部会话
 
@@ -81,9 +83,9 @@ Workspace、节点和事件持久化到 `~/.step-workspace/workspaces.json`，�
 - **数据源（只读）**：
   - Claude Code：`~/.claude/projects/<编码后的 rootPath>/<sessionId>.jsonl`。
   - OpenCode：`~/.local/share/opencode/opencode.db`（`session.directory = rootPath` 且未归档）。
-- **节点形态**：导入后节点 `status = "completed"`，`stepSessionId = null`，带 `origin: { provider, sessionId, cwd }`；画布节点和 Inspector 显示来源标记。
+- **节点形态**：导入后节点 `status = "completed"`，`harnessSessionId = null`，`harness` 按来源推断（OpenCode 会话为 `opencode`，其余为 `stepcode`），带 `origin: { provider, sessionId, cwd }`；画布节点和 Inspector 显示来源标记。
 - **消息**：保留 user / assistant 文本和 tool 调用记录；Claude Code 只沿当前活跃分支（`last-prompt.leafUuid` 向上回溯 `parentUuid`）导入，跳过 sidechain、meta 和 thinking。标题优先使用来源会话标题，缺失或为默认值时取首条用户消息；摘要取最后一条 assistant 文本。导入标题标记为 `titleSource = "import"`，不会被 Agent 自动标题覆盖，但用户可在 Inspector 中手动改名。
-- **继续对话**：导入节点没有活跃 StepCode 进程，用户发送新消息时按普通节点历史重建会话上下文（`buildFollowUpPrompt`），不重放历史工具调用。
+- **继续对话**：导入节点没有活跃引擎进程，用户发送新消息时按普通节点历史重建会话上下文（`buildFollowUpPrompt`），不重放历史工具调用。
 - **去重与上限**：同一 `provider + sessionId` 已导入时跳过并返回 `skipped`；单次最多导入 50 个会话，Workspace 节点数受 `maxNodesPerWorkspace`（默认 50）限制。
 - **接口**：
   - `GET /api/workspaces/:id/external-sessions?provider=claude-code|opencode`

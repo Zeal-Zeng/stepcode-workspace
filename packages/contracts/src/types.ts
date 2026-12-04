@@ -1,6 +1,9 @@
 export type Id = string;
 export type IsoDateTime = string;
 
+/** Execution engine that runs a session. */
+export type HarnessId = "stepcode" | "opencode";
+
 export type WorkspaceStatus =
   | "draft"
   | "planning"
@@ -272,7 +275,10 @@ export interface CanvasNode {
   titleSource?: CanvasNodeTitleSource;
   prompt: string;
   status: CanvasNodeStatus;
-  stepSessionId: string | null;
+  /** Engine that runs this session. Absent on legacy nodes; treat as "stepcode". */
+  harness: HarnessId;
+  /** Engine-native session id for the live run. */
+  harnessSessionId: string | null;
   summary: string;
   handoffSummary: string;
   messages: CanvasMessage[];

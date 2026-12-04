@@ -8,7 +8,7 @@ import {
   type RpcChildProcess,
   type RpcStepCodeAdapterOptions,
 } from "./rpc.ts";
-import type { StartSessionOptions, StepCodeCommand } from "./types.ts";
+import type { StartSessionOptions, StepCodeCommand } from "../types.ts";
 
 class FakeChild extends EventEmitter implements RpcChildProcess {
   readonly stdin = new PassThrough();

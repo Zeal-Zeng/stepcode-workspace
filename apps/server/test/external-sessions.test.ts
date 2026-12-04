@@ -4,12 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
+  HarnessAdapter,
+  HarnessEvent,
+  HarnessInput,
+  HarnessSessionHandle,
   StartSessionOptions,
-  StepCodeAdapter,
-  StepCodeCommand,
-  StepCodeEvent,
-  StepCodeSessionHandle,
-} from "@step-workspace/stepcode-adapter";
+} from "@step-workspace/harness";
+import { HarnessRegistry } from "@step-workspace/harness";
 import { createApp } from "../src/app.ts";
 import { listExternalSessions, readExternalSession } from "../src/external-sessions.ts";
 import { InMemoryWorkspaceRepository } from "../src/repository.ts";
@@ -198,7 +199,7 @@ describe("external session import", () => {
     const { root, workspaceDir, claudeRoot, dbPath } = fixture();
     const app = await createApp({
       dataFile: join(root, "data.json"),
-      adapter: unusedAdapter(),
+      harnesses: [unusedAdapter()],
       externalSessions: { claudeProjectsDir: claudeRoot, opencodeDbPath: dbPath },
     });
     try {
@@ -226,8 +227,8 @@ describe("external session import", () => {
       const result = imported.json();
       expect(result.nodes).toHaveLength(2);
       expect(result.skipped).toBe(0);
-      expect(result.nodes.every((node: { status: string; stepSessionId: string | null; origin?: unknown }) => (
-        node.status === "completed" && node.stepSessionId === null && Boolean(node.origin)
+      expect(result.nodes.every((node: { status: string; harnessSessionId: string | null; origin?: unknown }) => (
+        node.status === "completed" && node.harnessSessionId === null && Boolean(node.origin)
       ))).toBe(true);
 
       const view = await app.inject({ method: "GET", url: `/api/workspaces/${id}` });
@@ -246,7 +247,7 @@ describe("external session import", () => {
     const { workspaceDir, claudeRoot, dbPath } = fixture();
     const repository = new InMemoryWorkspaceRepository();
     const adapter = new RecordingAdapter();
-    const runtime = new SimpleSessionRuntime(repository, adapter, { runTimeoutMs: 1_000 });
+    const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([adapter]), { runTimeoutMs: 1_000 });
     const workspace = repository.createWorkspace({ name: "Continue", rootPath: workspaceDir });
     const parsed = await readExternalSession("claude-code", "sess-claude", workspaceDir, {
       claudeProjectsDir: claudeRoot,
@@ -275,8 +276,9 @@ describe("external session import", () => {
   });
 });
 
-function unusedAdapter(): StepCodeAdapter {
+function unusedAdapter(): HarnessAdapter {
   return {
+    id: "stepcode",
     name: "unused",
     async startSession() {
       throw new Error("unexpected startSession");
@@ -287,24 +289,23 @@ function unusedAdapter(): StepCodeAdapter {
   };
 }
 
-class RecordingSession implements StepCodeSessionHandle {
+class RecordingSession implements HarnessSessionHandle {
   constructor(readonly id: string, private readonly prompts: string[]) {}
 
-  async send(command: StepCodeCommand): Promise<void> {
-    if (command.type === "prompt" && typeof command.message === "string") this.prompts.push(command.message);
-    const events: StepCodeEvent[] = [
-      { type: "agent_start", payload: {} },
-      { type: "message_end", payload: { message: { role: "assistant", content: JSON.stringify({ summary: "continued", childSessions: [] }) } } },
-      { type: "agent_settled", payload: {} },
+  async send(input: HarnessInput): Promise<void> {
+    if (input.type === "prompt") this.prompts.push(input.text);
+    const events: HarnessEvent[] = [
+      { type: "assistant_message", text: JSON.stringify({ summary: "continued", childSessions: [] }) },
+      { type: "settled" },
     ];
     for (const event of events) {
       for (const listener of this.listeners) listener(event);
     }
   }
 
-  private readonly listeners = new Set<(event: StepCodeEvent) => void>();
+  private readonly listeners = new Set<(event: HarnessEvent) => void>();
 
-  subscribe(listener: (event: StepCodeEvent) => void): () => void {
+  subscribe(listener: (event: HarnessEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
@@ -314,12 +315,13 @@ class RecordingSession implements StepCodeSessionHandle {
   }
 }
 
-class RecordingAdapter implements StepCodeAdapter {
+class RecordingAdapter implements HarnessAdapter {
+  readonly id = "stepcode" as const;
   readonly name = "recording";
   readonly prompts: string[] = [];
   private counter = 0;
 
-  async startSession(_options: StartSessionOptions): Promise<StepCodeSessionHandle> {
+  async startSession(_options: StartSessionOptions): Promise<HarnessSessionHandle> {
     return new RecordingSession(`recording-${++this.counter}`, this.prompts);
   }
 

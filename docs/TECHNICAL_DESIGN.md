@@ -74,9 +74,12 @@ flowchart LR
     API --> CS[Context Service]
     API --> AS[Artifact Service]
     API --> HS[Human Input Service]
-    OS --> AD[StepCode Adapter]
+    OS --> HR[Harness Registry]
+    HR --> AD[StepCode Adapter]
+    HR --> OC[OpenCode Adapter]
     AD -->|RPC JSONL| MAIN[Main Control Session]
-    OS -->|RPC JSONL| CHILD[Child Sessions]
+    AD -->|RPC JSONL| CHILD[Child Sessions]
+    OC -->|HTTP + SSE| OCS[opencode serve]
     MAIN --> EXT[Workspace Extension]
     EXT -->|Local Control Channel| OS
     WS --> DB[(Workspace DB)]
@@ -94,7 +97,7 @@ MVP 支持两种形态：
 1. **Local Mode**：Workspace Backend 与 StepCode 在同一台机器，StepCode 使用用户现有 `~/.stepcode` 配置和凭据。
 2. **Server Mode**：Workspace Backend 运行在服务器，StepCode Worker 运行在隔离 Worker 或容器中，Workspace DB 和 Artifact Store 集中管理。
 
-两种形态共享同一套领域模型和 Adapter 接口。
+两种形态共享同一套领域模型和 Harness 接口。
 
 ## 5. 组件职责
 
@@ -105,7 +108,7 @@ MVP 支持两种形态：
 | Workspace Service | Workspace、Goal、成员、生命周期 | Agent 执行 |
 | Plan Service | Plan Version、Task Graph、依赖、关键路径 | 模型调用 |
 | Orchestrator | Ready 队列、并发、预算、取消、重试、重规划 | 工具权限策略 |
-| StepCode Adapter | 进程、RPC 协议、事件投影、Session 生命周期 | 产品任务语义 |
+| Harness Registry / Adapter | 引擎选择、协议转换、事件归一化、Session 生命周期 | 产品任务语义 |
 | Workspace Extension | 向 Main Agent 暴露 Host 工具 | 持久化任务图 |
 | Context Service | Context Packet、Decision、假设、引用 | 完整 transcript 共享 |
 | Artifact Service | 产物登记、版本、哈希、访问、过期 | 文件内容语义 |
@@ -113,7 +116,7 @@ MVP 支持两种形态：
 | Policy Service | 自治级别、风险、审批、预算边界 | StepCode 工具策略 |
 | Event Service | 事件存储、推送、重放、审计 | 会话内容存储 |
 
-## 6. StepCode 集成策略
+## 6. 执行引擎集成策略
 
 ### 6.1 MVP：RPC 子进程
 
@@ -123,7 +126,7 @@ MVP 支持两种形态：
 step --mode rpc --include-live-events --cwd <workspace-root> [options]
 ```
 
-Adapter 负责：
+StepCode Adapter（`packages/harness/src/stepcode`）负责：
 
 - 启动和停止进程。
 - 严格 JSONL 编解码。
@@ -133,6 +136,7 @@ Adapter 负责：
 - 进程崩溃检测。
 - stderr 诊断隔离。
 - 超时、取消和优雅退出。
+- 把 `message_end` / `tool_execution_*` / `agent_settled` / `session_failed` 归一化为 `HarnessEvent`。
 
 不得使用通用 `readline` 解析 RPC，因为 `U+2028`/`U+2029` 可能出现在 JSON 字符串中。
 
@@ -188,6 +192,20 @@ Child 只接收 Task Brief 和 Context Packet，通过结构化 Task Result 返�
 ### 6.5 P2：In-process SDK
 
 单机部署可直接使用 `@step-harness/coding-agent`，减少进程开销。但该模式耦合更高，只作为可选优化，不改变领域模型。
+
+### 6.6 OpenCode：HTTP + SSE
+
+`OpenCodeAdapter`（`packages/harness/src/opencode.ts`）连接已经在运行的 `opencode serve` 实例，不引入 SDK 依赖，也不为每个回合启动子进程。
+
+- 创建会话：`POST /session?directory=<cwd>`，返回 `{ id }`。
+- 驱动回合：`POST /session/{id}/message?directory=<cwd>`，body 为 `{ parts: [{ type: "text", text }] }`（配置了 `OPENCODE_MODEL` 时附带 `model`）。同步响应即回合结束信号，响应里的文本作为 SSE 未提供文本时的兜底。
+- 事件流：`GET /event?directory=<cwd>`，按 `\n\n` 切帧，读取 `data:` 行。`message.part.updated` 中 `type: "text"` 且 `time.end` 存在才算完成文本；`type: "tool"` 按 `callID` 去重在 `pending|running` 发出 `tool_start`、在 `completed|error` 发出 `tool_end`。
+- 失败：`session.error` 或 assistant 消息自带 `error` 时发 `failed`，不回退为 `settled`。
+- 权限：`permission.updated` 触发 `POST /session/{id}/permissions/{permissionID}`，`OPENCODE_PERMISSION_MODE=allow` 回 `once`，`deny` 回 `reject`（等价于 StepCode 的拒绝行为）。
+- 中止：`POST /session/{id}/abort?directory=<cwd>`。
+- 健康检查：`GET /config`。
+
+引擎选择由 `WORKSPACE_HARNESS` 决定，节点通过 `CanvasNode.harness` 记住自己的引擎，因此一个 Workspace 内可以混用两种引擎；未注册的引擎直接报错，不静默回退。
 
 ## 7. Main Agent 控制面设计
 
@@ -493,7 +511,7 @@ Checkpoint 包含：
 - Event 推送从内存 Pub/Sub 迁到 Redis Streams 或 NATS。
 - DB 从 SQLite 迁到 PostgreSQL。
 - Artifact 从本地目录迁到 S3。
-- Adapter 增加 SDK stdio 和 in-process 实现。
+- Harness 增加引擎实现（当前已支持 StepCode RPC 与 OpenCode HTTP）。
 
 ## 16. 技术选型建议
 
@@ -505,7 +523,7 @@ Checkpoint 包含：
 | Queue | 数据库任务表 | Redis/BullMQ 或 NATS |
 | Event | 追加式 Event 表 + WebSocket | Event 表 + Redis Streams |
 | Artifact | 本地文件目录 | S3 兼容存储 |
-| Adapter | RPC JSONL | RPC + SDK stdio |
+| Harness | StepCode RPC JSONL（默认）+ OpenCode HTTP/SSE | 增加 SDK stdio 与 in-process 实现 |
 | 部署 | Docker Compose | Kubernetes / Worker Pool |
 | 测试 | Vitest + Playwright + faux provider | 同上 + 契约测试 + 故障注入 |
 
@@ -514,13 +532,14 @@ Checkpoint 包含：
 | 风险 | 对策 |
 | --- | --- |
 | Main Agent 工具与 Host 状态不一致 | 所有工具走 Host，幂等 + expectedVersion |
-| RPC 协议解析错误 | 严格 JSONL codec + 契约测试 |
+| 引擎事件语义差异 | `HarnessEvent` 归一化 + 适配层单测，运行时只消费归一化事件 |
 | 子进程泄漏 | 进程注册表、优雅退出、超时强杀 |
 | 动态任务过多 | 复杂度评估、预算、并发、创建理由 |
 | 上下文膨胀 | Context Packet、Artifact 引用、按需读取 |
 | 人工请求过多 | 风险分级、批量请求、推荐选项 |
 | 项目权限被绕过 | 双层 Policy + StepCode permission |
 | 事件乱序或迟到 | sequence、runId、planVersion、幂等投影 |
+| 引擎版本漂移（HTTP/SSE 契约变化） | 适配层集中处理，健康检查暴露故障，不扩散到运行时 |
 | Artifact 变化导致下游错误 | 不可变版本 + Stale 传播 |
 
 ## 18. 参考

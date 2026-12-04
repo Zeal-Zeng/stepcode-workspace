@@ -29,9 +29,9 @@ importers:
       '@step-workspace/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
-      '@step-workspace/stepcode-adapter':
+      '@step-workspace/harness':
         specifier: workspace:*
-        version: link:../../packages/stepcode-adapter
+        version: link:../../packages/harness
       fastify:
         specifier: 5.12.8
         version: 5.12.8
@@ -95,7 +95,11 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@types/node@22.20.7)(vite@8.4.0(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15))
 
-  packages/stepcode-adapter:
+  packages/harness:
+    dependencies:
+      '@step-workspace/contracts':
+        specifier: workspace:*
+        version: link:../contracts
     devDependencies:
       '@types/node':
         specifier: 22.20.7

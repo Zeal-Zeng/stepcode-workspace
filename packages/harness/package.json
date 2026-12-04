@@ -1,5 +1,5 @@
 {
-  "name": "@step-workspace/stepcode-adapter",
+  "name": "@step-workspace/harness",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -15,5 +15,8 @@
     "@types/node": "22.20.7",
     "typescript": "5.9.3",
     "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "@step-workspace/contracts": "workspace:*"
   }
 }

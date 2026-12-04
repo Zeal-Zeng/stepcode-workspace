@@ -1,10 +1,10 @@
 import type {
   StartSessionOptions,
-  StepCodeAdapter,
+  StepCodeTransport,
   StepCodeCommand,
   StepCodeEvent,
   StepCodeSessionHandle,
-} from "./types.ts";
+} from "../types.ts";
 
 export interface FauxEventStep {
   type: "event";
@@ -117,7 +117,7 @@ export class FauxStepCodeSession implements StepCodeSessionHandle {
   }
 }
 
-export class FauxStepCodeAdapter implements StepCodeAdapter {
+export class FauxStepCodeAdapter implements StepCodeTransport {
   readonly name = "faux-stepcode";
   private readonly scripts: Record<string, FauxCommandStep[]>;
   private nextId: () => string;

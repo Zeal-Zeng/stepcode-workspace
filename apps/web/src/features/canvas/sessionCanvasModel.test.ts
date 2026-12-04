@@ -8,7 +8,7 @@ function node(id: string, parentNodeId: string | null = null, status: CanvasNode
   const at = new Date(Date.UTC(2026, 11, 1, 0, 0, clock)).toISOString();
   return {
     id, workspaceId: "ws_1", parentNodeId, title: id, prompt: "task", status,
-    stepSessionId: null, summary: "", handoffSummary: "", messages: [], error: null,
+    harness: "stepcode", harnessSessionId: null, summary: "", handoffSummary: "", messages: [], error: null,
     createdAt: at, updatedAt: at,
   };
 }

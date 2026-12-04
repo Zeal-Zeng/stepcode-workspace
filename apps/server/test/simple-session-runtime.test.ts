@@ -3,39 +3,37 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type {
+  HarnessAdapter,
+  HarnessEvent,
+  HarnessInput,
+  HarnessSessionHandle,
   StartSessionOptions,
-  StepCodeAdapter,
-  StepCodeCommand,
-  StepCodeEvent,
-  StepCodeSessionHandle,
-} from "@step-workspace/stepcode-adapter";
+} from "@step-workspace/harness";
+import { HarnessRegistry } from "@step-workspace/harness";
 import { InMemoryWorkspaceRepository } from "../src/repository.ts";
 import { SimpleSessionRuntime } from "../src/simple-session-runtime.ts";
 
-class ScriptedSession implements StepCodeSessionHandle {
+class ScriptedSession implements HarnessSessionHandle {
   constructor(
     readonly id: string,
     private readonly response: unknown,
     private readonly prompts?: string[],
   ) {}
 
-  async send(command: StepCodeCommand): Promise<void> {
-    if (command.type === "prompt" && typeof command.message === "string") {
-      this.prompts?.push(command.message);
-    }
-    const events: StepCodeEvent[] = [
-      { type: "agent_start", payload: {} },
-      { type: "message_end", payload: { message: { role: "assistant", content: JSON.stringify(this.response) } } },
-      { type: "agent_settled", payload: {} },
+  async send(input: HarnessInput): Promise<void> {
+    if (input.type === "prompt") this.prompts?.push(input.text);
+    const events: HarnessEvent[] = [
+      { type: "assistant_message", text: JSON.stringify(this.response) },
+      { type: "settled" },
     ];
     for (const event of events) {
       for (const listener of this.listeners) listener(event);
     }
   }
 
-  private readonly listeners = new Set<(event: StepCodeEvent) => void>();
+  private readonly listeners = new Set<(event: HarnessEvent) => void>();
 
-  subscribe(listener: (event: StepCodeEvent) => void): () => void {
+  subscribe(listener: (event: HarnessEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
@@ -45,12 +43,13 @@ class ScriptedSession implements StepCodeSessionHandle {
   }
 }
 
-class ScriptedAdapter implements StepCodeAdapter {
+class ScriptedAdapter implements HarnessAdapter {
+  readonly id = "stepcode" as const;
   readonly name = "scripted";
   readonly prompts: string[] = [];
   private counter = 0;
 
-  async startSession(options: StartSessionOptions): Promise<StepCodeSessionHandle> {
+  async startSession(options: StartSessionOptions): Promise<HarnessSessionHandle> {
     const response = options.role === "child"
       ? { title: "Child result title", summary: "child completed", childSessions: [] }
       : { title: "Root result title", summary: "root completed", childSessions: [{ prompt: " investigate the child problem" }] };
@@ -62,23 +61,22 @@ class ScriptedAdapter implements StepCodeAdapter {
   }
 }
 
-class PacedSession implements StepCodeSessionHandle {
-  private readonly listeners = new Set<(event: StepCodeEvent) => void>();
+class PacedSession implements HarnessSessionHandle {
+  private readonly listeners = new Set<(event: HarnessEvent) => void>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
 
   constructor(readonly id: string) {}
 
-  async send(command: StepCodeCommand): Promise<void> {
-    if (command.type !== "prompt") return;
-    this.later(() => this.emit({ type: "agent_start", payload: {} }), 60);
+  async send(input: HarnessInput): Promise<void> {
+    if (input.type !== "prompt") return;
     this.later(() => this.emit({
-      type: "message_end",
-      payload: { message: { role: "assistant", content: JSON.stringify({ summary: "slow completed", childSessions: [] }) } },
+      type: "assistant_message",
+      text: JSON.stringify({ summary: "slow completed", childSessions: [] }),
     }), 60);
-    this.later(() => this.emit({ type: "agent_settled", payload: {} }), 120);
+    this.later(() => this.emit({ type: "settled" }), 120);
   }
 
-  subscribe(listener: (event: StepCodeEvent) => void): () => void {
+  subscribe(listener: (event: HarnessEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
@@ -97,16 +95,17 @@ class PacedSession implements StepCodeSessionHandle {
     this.timers.add(timer);
   }
 
-  private emit(event: StepCodeEvent): void {
+  private emit(event: HarnessEvent): void {
     for (const listener of this.listeners) listener(event);
   }
 }
 
-class PacedAdapter implements StepCodeAdapter {
+class PacedAdapter implements HarnessAdapter {
+  readonly id = "stepcode" as const;
   readonly name = "paced";
   private counter = 0;
 
-  async startSession(): Promise<StepCodeSessionHandle> {
+  async startSession(): Promise<HarnessSessionHandle> {
     return new PacedSession(`paced-${++this.counter}`);
   }
 
@@ -117,7 +116,7 @@ class PacedAdapter implements StepCodeAdapter {
 
 function createRuntime(): { runtime: SimpleSessionRuntime; repository: InMemoryWorkspaceRepository; rootPath: string } {
   const repository = new InMemoryWorkspaceRepository();
-  const runtime = new SimpleSessionRuntime(repository, new ScriptedAdapter(), { runTimeoutMs: 1000 });
+  const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([new ScriptedAdapter()]), { runTimeoutMs: 1000 });
   const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-simple-test-"));
   return { runtime, repository, rootPath };
 }
@@ -125,7 +124,7 @@ function createRuntime(): { runtime: SimpleSessionRuntime; repository: InMemoryW
 describe("SimpleSessionRuntime", () => {
   it("does not time out while StepCode keeps emitting events", async () => {
     const repository = new InMemoryWorkspaceRepository();
-    const runtime = new SimpleSessionRuntime(repository, new PacedAdapter(), { runTimeoutMs: 100 });
+    const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([new PacedAdapter()]), { runTimeoutMs: 100 });
     const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-idle-test-"));
     vi.useFakeTimers();
     try {
@@ -178,7 +177,7 @@ describe("SimpleSessionRuntime", () => {
       expect(before.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
 
       const updated = await runtime.sendMessage(workspace.workspace.id, root.id, "Follow-up question");
-      expect(updated.stepSessionId).toBe(before.stepSessionId);
+      expect(updated.harnessSessionId).toBe(before.harnessSessionId);
       expect(updated.messages.map((message) => message.role)).toEqual(["user", "assistant", "user", "assistant"]);
       expect(updated.messages[2]?.content).toBe("Follow-up question");
     } finally {
@@ -200,11 +199,12 @@ describe("SimpleSessionRuntime", () => {
       });
 
       const child = repository.getView(workspaceId).canvasNodes.find((node) => node.parentNodeId)!;
-      expect(child.stepSessionId).not.toBeNull();
+      expect(child.harnessSessionId).not.toBeNull();
+      expect(child.harness).toBe("stepcode");
       expect(child.handoffSummary).toContain("Parent task: Inspect the project");
 
       const adapter = new ScriptedAdapter();
-      const restarted = new SimpleSessionRuntime(repository, adapter, { runTimeoutMs: 1000 });
+      const restarted = new SimpleSessionRuntime(repository, new HarnessRegistry([adapter]), { runTimeoutMs: 1000 });
       await restarted.sendMessage(workspaceId, child.id, "你得到了啥上下文？");
 
       const prompt = adapter.prompts[adapter.prompts.length - 1] ?? "";

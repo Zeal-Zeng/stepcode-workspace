@@ -3,14 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type {
+  HarnessAdapter,
+  HarnessEvent,
+  HarnessInput,
+  HarnessSessionHandle,
   StartSessionOptions,
-  StepCodeAdapter,
-  StepCodeCommand,
-  StepCodeEvent,
-  StepCodeSessionHandle,
-} from "@step-workspace/stepcode-adapter";
+} from "@step-workspace/harness";
 import { InMemoryWorkspaceRepository } from "../src/repository.ts";
-import { StepCodeMainAgentRunner } from "../src/stepcode-main-agent-runner.ts";
+import { MainAgentRunner } from "../src/main-agent-runner.ts";
 import { WorkspaceRuntime, type AgentRunner } from "../src/runtime.ts";
 
 const plan = {
@@ -46,29 +46,25 @@ const childResult = {
   issues: [],
 };
 
-class ScriptedSession implements StepCodeSessionHandle {
+class ScriptedSession implements HarnessSessionHandle {
   constructor(
     readonly id: string,
     private readonly response: unknown,
-    private readonly events: StepCodeEvent[],
+    private readonly events: HarnessEvent[],
   ) {}
 
-  async send(_command: StepCodeCommand): Promise<void> {
-    this.events.push({ type: "agent_start", payload: {} });
-    this.events.push({
-      type: "message_end",
-      payload: { message: { role: "assistant", content: JSON.stringify(this.response) } },
-    });
-    this.events.push({ type: "agent_settled", payload: {} });
+  async send(_input: HarnessInput): Promise<void> {
+    this.events.push({ type: "assistant_message", text: JSON.stringify(this.response) });
+    this.events.push({ type: "settled" });
     for (const event of [...this.events]) {
       for (const listener of this.listeners) listener(event);
     }
     this.events.length = 0;
   }
 
-  private readonly listeners = new Set<(event: StepCodeEvent) => void>();
+  private readonly listeners = new Set<(event: HarnessEvent) => void>();
 
-  subscribe(listener: (event: StepCodeEvent) => void): () => void {
+  subscribe(listener: (event: HarnessEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
@@ -78,11 +74,12 @@ class ScriptedSession implements StepCodeSessionHandle {
   }
 }
 
-class ScriptedAdapter implements StepCodeAdapter {
+class ScriptedAdapter implements HarnessAdapter {
+  readonly id = "stepcode" as const;
   readonly name = "scripted";
   private counter = 0;
 
-  async startSession(options: StartSessionOptions): Promise<StepCodeSessionHandle> {
+  async startSession(options: StartSessionOptions): Promise<HarnessSessionHandle> {
     const response = options.role === "main" ? plan : childResult;
     return new ScriptedSession(`scripted-${++this.counter}`, response, []);
   }
@@ -92,7 +89,7 @@ class ScriptedAdapter implements StepCodeAdapter {
   }
 }
 
-function createRuntime(): { runtime: WorkspaceRuntime; runner: StepCodeMainAgentRunner } {
+function createRuntime(): { runtime: WorkspaceRuntime; runner: MainAgentRunner } {
   const repository = new InMemoryWorkspaceRepository();
   let activeRunner: AgentRunner;
   const runtime = new WorkspaceRuntime(repository, {
@@ -100,12 +97,12 @@ function createRuntime(): { runtime: WorkspaceRuntime; runner: StepCodeMainAgent
     resume: async (id) => activeRunner.resume(id),
     resumeAfterHumanInput: async (id, requestId) => activeRunner.resumeAfterHumanInput(id, requestId),
   });
-  const runner = new StepCodeMainAgentRunner(runtime, { adapter: new ScriptedAdapter(), runTimeoutMs: 1000 });
+  const runner = new MainAgentRunner(runtime, { harness: new ScriptedAdapter(), runTimeoutMs: 1000 });
   activeRunner = runner;
   return { runtime, runner };
 }
 
-describe("StepCodeMainAgentRunner", () => {
+describe("MainAgentRunner", () => {
   it("uses the main agent plan instead of a scenario template", async () => {
     const { runtime } = createRuntime();
     const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-agent-test-"));

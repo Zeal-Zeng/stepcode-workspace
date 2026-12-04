@@ -7,6 +7,7 @@ import type {
   WorkspaceEventType,
   WorkspacePolicy,
   WorkspaceView,
+  HarnessId,
 } from "@step-workspace/contracts";
 import { WORKSPACE_EVENT_SCHEMA_VERSION } from "@step-workspace/contracts";
 import { notFound } from "./errors.ts";
@@ -159,8 +160,10 @@ export class InMemoryWorkspaceRepository {
       if (typeof item !== "object" || item === null) throw new Error("Invalid workspace store entry");
       const candidate = item as { view?: WorkspaceView; events?: WorkspaceEvent[] };
       const id = candidate.view?.workspace?.id;
-      if (!id || !Array.isArray(candidate.events)) throw new Error("Invalid workspace store entry");
-      this.workspaces.set(id, structuredClone(candidate as StoredWorkspace));
+      if (!id || !Array.isArray(candidate.events) || !candidate.view) throw new Error("Invalid workspace store entry");
+      const stored = structuredClone(candidate) as StoredWorkspace;
+      migrateCanvasNodes(stored.view);
+      this.workspaces.set(id, stored);
     }
   }
 
@@ -356,5 +359,18 @@ export class InMemoryWorkspaceRepository {
     }
     view.workspace.updatedAt = now;
     view.lastEventSequence = event.sequence;
+  }
+}
+
+/**
+ * Canvas nodes written before the harness split carry `stepSessionId` and no
+ * `harness`; those runs were StepCode, so map them onto the generic fields.
+ */
+function migrateCanvasNodes(view: WorkspaceView): void {
+  for (const node of view.canvasNodes) {
+    const legacy = node as typeof node & { stepSessionId?: string | null };
+    node.harness = node.harness ?? (node.origin?.provider === "opencode" ? "opencode" : "stepcode");
+    if (node.harnessSessionId === undefined) node.harnessSessionId = legacy.stepSessionId ?? null;
+    delete legacy.stepSessionId;
   }
 }

@@ -131,9 +131,10 @@ Demo 仅使用本地模拟数据，不连接真实 StepCode、模型、账号或
 已实现可运行的 MVP：
 
 - `packages/contracts`：共享领域类型、Event 和 API 契约
-- `packages/stepcode-adapter`：严格 JSONL codec、Faux Adapter、RPC Adapter 和进程生命周期
+- `packages/harness`：执行引擎适配层。StepCode 走 RPC/JSONL，OpenCode 走 HTTP + SSE，上层只消费归一化事件
 - `apps/server`：Fastify REST/WebSocket、内存 Workspace 仓库、会话树运行时、父子 Session handoff、Agent 自动派生
 - `apps/web`：React + React Flow 会话画布、新建根/子会话、节点 Inspector 和实时事件同步
+- 引擎选择：`WORKSPACE_HARNESS=stepcode|opencode`（默认 `stepcode`）；OpenCode 另需 `OPENCODE_SERVER_URL`、可选 `OPENCODE_MODEL`、`OPENCODE_PERMISSION_MODE=allow|deny`
 - 会话树自动派生与手动子会话已通过回归测试
 - 会话标题支持手动重命名和 Agent 自动总结，手动标题不会被覆盖
 - 真实 StepCode 根会话和手动子会话已通过浏览器联调

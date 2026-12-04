@@ -1,4 +1,4 @@
-import type { CanvasNodeStatus, ExternalSessionProvider, WorkspaceStatus } from "@step-workspace/contracts";
+import type { CanvasNodeStatus, ExternalSessionProvider, HarnessId, WorkspaceStatus } from "@step-workspace/contracts";
 import type { ConnectionState } from "../state/workspace";
 
 export const sessionStatusLabels: Record<CanvasNodeStatus, string> = {
@@ -30,6 +30,11 @@ export const connectionLabels: Record<ConnectionState, string> = {
 
 export const externalProviderLabels: Record<ExternalSessionProvider, string> = {
   "claude-code": "Claude Code",
+  opencode: "OpenCode",
+};
+
+export const harnessLabels: Record<HarnessId, string> = {
+  stepcode: "StepCode",
   opencode: "OpenCode",
 };
 

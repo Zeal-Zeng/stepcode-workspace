@@ -10,7 +10,7 @@ const event = (id: string, sequence: number, type = "canvas.node_progress", payl
 
 const node = (id: string, updatedAt: string, status: CanvasNode["status"] = "running"): CanvasNode => ({
   id, workspaceId: "ws_1", parentNodeId: null, title: id, prompt: "p", status,
-  stepSessionId: null, summary: "", handoffSummary: "", messages: [], error: null,
+  harness: "stepcode", harnessSessionId: null, summary: "", handoffSummary: "", messages: [], error: null,
   createdAt: "2026-12-01T00:00:00.000Z", updatedAt,
 });
 

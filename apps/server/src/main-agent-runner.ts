@@ -3,10 +3,10 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { Artifact, Id, Issue, TaskNode, WorkspaceView } from "@step-workspace/contracts";
 import type {
-  StepCodeAdapter,
-  StepCodeEvent,
-  StepCodeSessionHandle,
-} from "@step-workspace/stepcode-adapter";
+  HarnessAdapter,
+  HarnessEvent,
+  HarnessSessionHandle,
+} from "@step-workspace/harness";
 import { z } from "zod";
 import type { AgentRunner, TaskBlueprint, WorkspaceHost } from "./runtime.ts";
 
@@ -67,21 +67,21 @@ type PlanPayload = z.infer<typeof planSchema>;
 type ChildResult = z.infer<typeof childResultSchema>;
 type ReplanPayload = z.infer<typeof replanSchema>;
 
-export interface StepCodeMainAgentRunnerOptions {
-  adapter: StepCodeAdapter;
+export interface MainAgentRunnerOptions {
+  harness: HarnessAdapter;
   mainModel?: string;
   childModel?: string;
-  /** Max time without a StepCode event; 0 disables the idle timeout. */
+  /** Max time without a harness event; 0 disables the idle timeout. */
   runTimeoutMs?: number;
 }
 
-export class StepCodeMainAgentRunner implements AgentRunner {
-  private readonly mainSessions = new Map<Id, StepCodeSessionHandle>();
-  private readonly activeChildren = new Map<Id, StepCodeSessionHandle>();
+export class MainAgentRunner implements AgentRunner {
+  private readonly mainSessions = new Map<Id, HarnessSessionHandle>();
+  private readonly activeChildren = new Map<Id, HarnessSessionHandle>();
 
   constructor(
     private readonly host: WorkspaceHost,
-    private readonly options: StepCodeMainAgentRunnerOptions,
+    private readonly options: MainAgentRunnerOptions,
   ) {}
 
   async run(workspaceId: Id): Promise<void> {
@@ -155,11 +155,11 @@ export class StepCodeMainAgentRunner implements AgentRunner {
     return this.parseJson(text, planSchema, "main agent plan");
   }
 
-  private async getMainSession(workspaceId: Id, view: WorkspaceView): Promise<StepCodeSessionHandle> {
+  private async getMainSession(workspaceId: Id, view: WorkspaceView): Promise<HarnessSessionHandle> {
     const existing = this.mainSessions.get(workspaceId);
     if (existing) return existing;
     const cwd = resolveWorkspaceRoot(view.workspace.rootPath);
-    const session = await this.options.adapter.startSession({
+    const session = await this.options.harness.startSession({
       workspaceId,
       taskId: null,
       role: "main",
@@ -171,8 +171,8 @@ export class StepCodeMainAgentRunner implements AgentRunner {
     return session;
   }
 
-  private async runSession(session: StepCodeSessionHandle, prompt: string): Promise<string> {
-    const events: StepCodeEvent[] = [];
+  private async runSession(session: HarnessSessionHandle, prompt: string): Promise<string> {
+    const events: HarnessEvent[] = [];
     let replaying = true;
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -190,7 +190,7 @@ export class StepCodeMainAgentRunner implements AgentRunner {
       if (timeout <= 0) return;
       timer = setTimeout(() => {
         unsubscribe();
-        reject(new Error(`StepCode run idle for ${timeout}ms`));
+        reject(new Error(`Harness run idle for ${timeout}ms`));
       }, timeout);
     };
 
@@ -198,27 +198,27 @@ export class StepCodeMainAgentRunner implements AgentRunner {
       if (replaying) return;
       armTimeout();
       events.push(event);
-      if (event.type === "agent_settled") {
+      if (event.type === "settled") {
         settled = true;
         clearTimeout(timer);
         unsubscribe();
         resolve(assistantText(events));
       }
-      if (event.type === "session_failed") {
+      if (event.type === "failed") {
         clearTimeout(timer);
         unsubscribe();
-        reject(new Error(`StepCode session failed: ${JSON.stringify(event.payload)}`));
+        reject(new Error(`Harness session failed: ${event.message}`));
       }
     });
     replaying = false;
     armTimeout();
-    session.send({ type: "prompt", message: prompt }).catch((error) => {
+    session.send({ type: "prompt", text: prompt }).catch((error) => {
       clearTimeout(timer);
       unsubscribe();
       reject(error);
     });
     const text = await promise;
-    if (!settled) throw new Error("StepCode run ended without settlement");
+    if (!settled) throw new Error("Harness run ended without settlement");
     return text;
   }
 
@@ -275,9 +275,9 @@ export class StepCodeMainAgentRunner implements AgentRunner {
     this.host.setTaskStatus(taskId, "ready", "dependencies_satisfied", task.progress);
     this.host.setTaskStatus(taskId, "running", "dispatch_admitted", Math.max(10, task.progress));
     const hostSession = this.host.startSession(workspaceId, taskId, `开始执行：${task.title}`);
-    this.host.progressSession(workspaceId, hostSession, `派发 StepCode 子会话：${task.title}`);
+    this.host.progressSession(workspaceId, hostSession, `派发子会话：${task.title}`);
 
-    const session = await this.options.adapter.startSession({
+    const session = await this.options.harness.startSession({
       workspaceId,
       taskId,
       role: "child",
@@ -424,24 +424,10 @@ function resolveWorkspaceRoot(rootPath: string): string {
   return absolute;
 }
 
-function assistantText(events: StepCodeEvent[]): string {
+function assistantText(events: HarnessEvent[]): string {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]!;
-    if (event.type !== "message_end") continue;
-    const message = event.payload.message;
-    if (typeof message !== "object" || message === null) continue;
-    const role = (message as { role?: unknown }).role;
-    if (role !== "assistant") continue;
-    const content = (message as { content?: unknown }).content;
-    if (typeof content === "string") return content;
-    if (Array.isArray(content)) {
-      return content.map((block) => {
-        if (typeof block !== "object" || block === null) return "";
-        return (block as { type?: unknown; text?: unknown }).type === "text" && typeof (block as { text?: unknown }).text === "string"
-          ? (block as { text: string }).text
-          : "";
-      }).join("\n");
-    }
+    if (event.type === "assistant_message") return event.text;
   }
   return "";
 }

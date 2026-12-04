@@ -862,16 +862,16 @@ Main Agent 负责合并，不默认自动合并：
 
 ### 18.7 可维护性
 
-- Workspace 与 StepCode 通过稳定 adapter 接口通信。
+- Workspace 与执行引擎通过稳定的 Harness 适配层通信，默认引擎为 StepCode。
 - 不依赖 StepCode 内部 `dist` 路径。
 - 任务图、上下文和事件协议独立版本化。
 - 支持替换执行引擎，不被单一 UI 或数据库绑定。
 
-## 19. 与 StepCode 解耦架构
+## 19. 执行引擎解耦架构
 
 ### 19.1 边界划分
 
-| 能力 | StepCode | Step Workspace |
+| 能力 | 执行引擎（Harness） | Step Workspace |
 | --- | --- | --- |
 | Agent Loop | 负责 | 不实现 |
 | 模型调用与 Provider | 负责 | 不实现 |
@@ -885,9 +885,9 @@ Main Agent 负责合并，不默认自动合并：
 | 人工输入请求 | 提供 dialog/permission 通道 | 负责产品化请求和 Decision |
 | Web 画布 | 不负责 | 负责 |
 
-### 19.2 推荐集成模式
+### 19.2 集成模式
 
-#### MVP：StepCode RPC 子进程
+#### 默认：StepCode RPC 子进程
 
 Workspace Backend 为每个 Session 启动一个：
 
@@ -896,6 +896,10 @@ step --mode rpc --include-live-events ...
 ```
 
 通过 JSONL 发送命令、接收事件。优点是边界清晰、稳定、易替换执行引擎。
+
+#### OpenCode HTTP + SSE
+
+连接一个已经在运行的 `opencode serve` 实例，通过 HTTP 创建和驱动会话，通过 `/event` SSE 流读取事件，不引入 SDK 依赖，也不为每个回合启动子进程。
 
 #### P1：SDK stdio
 
@@ -923,12 +927,14 @@ Workspace Backend 直接导入 `@step-harness/coding-agent`，减少进程开销
         |              +--> Artifact Store / Database
         |
 +-------+--------------------------------------+
-| StepCode Adapter                             |
-| RPC / SDK stdio / In-process SDK            |
+| Harness Registry                             |
+| 默认引擎选择 + 按节点选择适配器               |
+| StepCode Adapter  |  OpenCode Adapter          |
+| RPC / JSONL       |  HTTP + SSE                |
 +-------+--------------------------------------+
         |
 +-------+--------------------------------------+
-| StepCode Runtime                             |
+| 执行引擎 Runtime                              |
 | Main Control Session + Child Sessions        |
 | Agent Loop / Tools / Providers / Permissions |
 +----------------------------------------------+
@@ -936,11 +942,12 @@ Workspace Backend 直接导入 `@step-harness/coding-agent`，减少进程开销
 
 ### 19.4 解耦原则
 
-- Workspace 只依赖 StepCode 的公开协议或 SDK，不依赖内部源码路径。
-- StepCode 不需要理解 Task Graph、Context Packet 或 Artifact Registry。
-- Workspace 可以将 StepCode 替换为其他兼容执行引擎。
-- Main Agent 是 Workspace 内的控制会话，不是 StepCode 核心的新 Loop。
+- Workspace 只依赖各引擎的公开协议或 SDK，不依赖内部源码路径。
+- 各引擎不需要理解 Task Graph、Context Packet 或 Artifact Registry。
+- Main Agent 是 Workspace 内的控制会话，不是某个引擎核心的新 Loop。
+- 所有引擎事件在适配层归一化为 Workspace 事件，运行时和 Main Agent 不感知引擎差异。
 - 子任务由 Workspace Host 统一派发，避免递归 fan-out。
+- 新增引擎只需实现 `HarnessAdapter`，不改动运行时、画布或事件模型。
 
 ### 19.5 当前约束与适配
 
@@ -1141,24 +1148,53 @@ Event 是追加式事实，不被后续状态覆盖。
 - decision.recorded
 - budget.threshold_reached
 
-### 22.3 StepCode Adapter 契约
+### 22.3 Harness 契约
 
-Adapter 对上层暴露：
+Workspace 通过 `@step-workspace/harness` 访问执行引擎。一个部署可注册多个引擎，注册顺序的第一位是新会话的默认引擎。
 
 ```text
-startSession(options)
-sendPrompt(sessionId, message, options)
-steer(sessionId, message)
-followUp(sessionId, message)
-abort(sessionId)
-getState(sessionId)
-getMessages(sessionId)
-getEntries(sessionId, cursor)
-subscribe(sessionId, listener)
-closeSession(sessionId)
+interface HarnessAdapter {
+  id: "stepcode" | "opencode";
+  name: string;
+  startSession(options): Promise<HarnessSessionHandle>;
+  healthCheck(): Promise<{ ok: boolean; version?: string; message?: string }>;
+}
+
+interface HarnessSessionHandle {
+  id: string;
+  send({ type: "prompt", text } | { type: "abort" }): Promise<void>;
+  subscribe(listener: (event: HarnessEvent) => void): () => void;
+  close(): Promise<void>;
+}
 ```
 
-上层不直接依赖 JSONL 细节，也不读取 StepCode 内部文件布局。
+上层只消费归一化事件，不感知引擎协议：
+
+```text
+{ type: "assistant_message", text }
+{ type: "tool_start", toolName }
+{ type: "tool_end", toolName, isError }
+{ type: "settled" }
+{ type: "failed", message }
+```
+
+引擎选择：
+
+- `WORKSPACE_HARNESS` 取 `stepcode`（默认）或 `opencode`，决定新会话使用哪个引擎；非法取值在启动时报错。
+- `CanvasNode.harness` 记录节点使用的引擎，`CanvasNode.harnessSessionId` 记录引擎侧会话 ID。子会话继承父节点的引擎，追问沿用节点自身的引擎。
+- 导入节点按 `origin.provider` 推断引擎：`opencode` 导入为 `opencode`，其余为 `stepcode`。
+- 旧数据在加载时迁移：缺失 `harness` 的节点按上述规则补全，`stepSessionId` 改名为 `harnessSessionId` 后删除。
+- 引擎未在当前部署注册时，请求该节点会明确报错，不回退到默认引擎。
+
+OpenCode 相关环境变量：
+
+| 变量 | 含义 |
+| --- | --- |
+| `OPENCODE_SERVER_URL` | `opencode serve` 地址，默认 `http://127.0.0.1:4096` |
+| `OPENCODE_MODEL` | 默认模型，格式 `provider/model` |
+| `OPENCODE_PERMISSION_MODE` | `deny` 时拒绝工具授权请求，默认 `allow`（相当于 StepCode 的非交互行为） |
+
+上层不直接依赖 JSONL 细节，也不读取任一引擎的内部文件布局。
 
 ### 22.4 Main Agent 编排工具契约
 

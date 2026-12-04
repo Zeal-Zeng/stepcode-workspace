@@ -20,8 +20,14 @@ import {
 import { InMemoryWorkspaceRepository } from "./repository.ts";
 import { WorkspaceRuntime, type AgentRunner } from "./runtime.ts";
 import { SimulatedAgentRunner } from "./simulated-agent-runner.ts";
-import { StepCodeMainAgentRunner } from "./stepcode-main-agent-runner.ts";
-import { createRpcStepCodeAdapter, type StepCodeAdapter } from "@step-workspace/stepcode-adapter";
+import { MainAgentRunner } from "./main-agent-runner.ts";
+import {
+  HarnessRegistry,
+  OpenCodeAdapter,
+  createStepCodeHarness,
+  type HarnessAdapter,
+  type OpenCodePermissionMode,
+} from "@step-workspace/harness";
 import { SimpleSessionRuntime } from "./simple-session-runtime.ts";
 
 const autonomyLevel = z.enum(["conservative", "balanced", "autonomous"]);
@@ -113,10 +119,35 @@ function envDuration(name: string, fallback: number): number {
 
 export interface CreateAppOptions {
   runner?: AgentRunner;
-  adapter?: StepCodeAdapter;
+  harnesses?: HarnessAdapter[];
   dataFile?: string;
   logger?: boolean;
   externalSessions?: ExternalSessionStoreOptions;
+}
+
+/** Engines this host can run; `WORKSPACE_HARNESS` picks the default for new sessions. */
+export function createHarnessRegistry(env: NodeJS.ProcessEnv = process.env): HarnessRegistry {
+  const selected = (env.WORKSPACE_HARNESS ?? "stepcode").trim();
+  if (selected !== "stepcode" && selected !== "opencode") {
+    throw new Error(`Unknown WORKSPACE_HARNESS "${selected}" (expected stepcode or opencode)`);
+  }
+  const openCodeModel = env.OPENCODE_MODEL?.trim();
+  const [providerID, modelID] = openCodeModel ? openCodeModel.split("/", 2) : [];
+  const permissionMode: OpenCodePermissionMode = env.OPENCODE_PERMISSION_MODE === "deny" ? "deny" : "allow";
+  const adapters: Record<"stepcode" | "opencode", HarnessAdapter> = {
+    stepcode: createStepCodeHarness({
+      executable: resolveStepCodeBinary(),
+      commandTimeoutMs: 120_000,
+      startupTimeoutMs: 15_000,
+      shutdownTimeoutMs: 5_000,
+    }),
+    opencode: new OpenCodeAdapter({
+      ...(env.OPENCODE_SERVER_URL?.trim() ? { serverUrl: env.OPENCODE_SERVER_URL.trim() } : {}),
+      ...(providerID && modelID ? { model: { providerID, modelID } } : {}),
+      permissionMode,
+    }),
+  };
+  return new HarnessRegistry([adapters[selected], ...Object.values(adapters).filter((adapter) => adapter.id !== selected)]);
 }
 
 export async function createApp(options: CreateAppOptions = {}): Promise<FastifyInstance> {
@@ -128,15 +159,15 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   const repository = new InMemoryWorkspaceRepository(
     options.dataFile ?? (process.env.NODE_ENV === "test" ? undefined : defaultDataFile),
   );
-  const adapter = options.adapter ?? createRpcStepCodeAdapter({
-    executable: resolveStepCodeBinary(),
-    commandTimeoutMs: 120_000,
-    startupTimeoutMs: 15_000,
-    shutdownTimeoutMs: 5_000,
-  });
+  const harnesses = options.harnesses ? new HarnessRegistry(options.harnesses) : createHarnessRegistry();
   const runTimeoutMs = envDuration("WORKSPACE_RUN_TIMEOUT_MS", 30 * 60_000);
-  app.log.info({ stepcodeBinary: resolveStepCodeBinary(), runIdleTimeoutMs: runTimeoutMs }, "StepCode runtime configured");
-  const simpleRuntime = new SimpleSessionRuntime(repository, adapter, { runTimeoutMs });
+  app.log.info({
+    defaultHarness: harnesses.default.id,
+    harnesses: harnesses.list().map((adapter) => adapter.id),
+    stepcodeBinary: resolveStepCodeBinary(),
+    runIdleTimeoutMs: runTimeoutMs,
+  }, "Harness runtime configured");
+  const simpleRuntime = new SimpleSessionRuntime(repository, harnesses, { runTimeoutMs });
   const externalSessionOptions = options.externalSessions ?? {};
   let activeRunner: AgentRunner;
   const runtime = new WorkspaceRuntime(repository, {
@@ -147,8 +178,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   const agentMode = process.env.WORKSPACE_AGENT_MODE ?? (process.env.NODE_ENV === "test" ? "simulated" : "stepcode");
   activeRunner = options.runner ?? (agentMode === "simulated"
     ? new SimulatedAgentRunner(runtime)
-    : new StepCodeMainAgentRunner(runtime, {
-        adapter,
+    : new MainAgentRunner(runtime, {
+        harness: harnesses.get("stepcode"),
         ...(process.env.WORKSPACE_MAIN_MODEL ? { mainModel: process.env.WORKSPACE_MAIN_MODEL } : {}),
         ...(process.env.WORKSPACE_CHILD_MODEL ? { childModel: process.env.WORKSPACE_CHILD_MODEL } : {}),
         runTimeoutMs,

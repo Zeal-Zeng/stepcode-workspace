@@ -42,7 +42,7 @@
 - `packages/contracts`：Workspace 领域类型和 schema。
 - `apps/web`：前端骨架。
 - `apps/server`：后端骨架。
-- `packages/stepcode-adapter`：Adapter 接口。
+- `packages/harness`：Harness 接口与多引擎适配器。
 - CI 通过。
 
 ### 3.3 验收

@@ -3,11 +3,11 @@ import type { Readable, Writable } from "node:stream";
 import { encodeJsonl, JsonlDecoder } from "./jsonl.ts";
 import type {
   StartSessionOptions,
-  StepCodeAdapter,
+  StepCodeTransport,
   StepCodeCommand,
   StepCodeEvent,
   StepCodeSessionHandle,
-} from "./types.ts";
+} from "../types.ts";
 
 export type RpcErrorCode = "protocol" | "timeout" | "process_exit" | "command_failed" | "closed";
 
@@ -302,7 +302,7 @@ export class RpcStepCodeSession implements StepCodeSessionHandle {
   }
 }
 
-export class RpcStepCodeAdapter implements StepCodeAdapter {
+export class RpcStepCodeAdapter implements StepCodeTransport {
   readonly name = "rpc-stepcode";
   private readonly config: RpcStepCodeAdapterOptions;
   private readonly spawn: RpcSpawn;

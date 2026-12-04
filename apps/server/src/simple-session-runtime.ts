@@ -3,16 +3,16 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { CanvasMessage, CanvasNode, CanvasNodeOrigin, Id, WorkspaceView } from "@step-workspace/contracts";
 import type {
-  StepCodeAdapter,
-  StepCodeEvent,
-  StepCodeSessionHandle,
-} from "@step-workspace/stepcode-adapter";
+  HarnessEvent,
+  HarnessRegistry,
+  HarnessSessionHandle,
+} from "@step-workspace/harness";
 import { conflict, invalidInput, notFound } from "./errors.ts";
 import { createId } from "./ids.ts";
 import type { InMemoryWorkspaceRepository } from "./repository.ts";
 
 export interface SimpleSessionRuntimeOptions {
-  /** Max time without a StepCode event; 0 disables the idle timeout. */
+  /** Max time without a harness event; 0 disables the idle timeout. */
   runTimeoutMs?: number;
   maxChildrenPerNode?: number;
   maxNodesPerWorkspace?: number;
@@ -42,12 +42,12 @@ interface AgentSessionResult {
 const MAX_TITLE_LENGTH = 80;
 
 export class SimpleSessionRuntime {
-  private readonly sessions = new Map<Id, StepCodeSessionHandle>();
+  private readonly sessions = new Map<Id, HarnessSessionHandle>();
   private readonly runningNodes = new Set<Id>();
 
   constructor(
     private readonly repository: InMemoryWorkspaceRepository,
-    private readonly adapter: StepCodeAdapter,
+    private readonly harnesses: HarnessRegistry,
     private readonly options: SimpleSessionRuntimeOptions = {},
   ) {}
 
@@ -76,7 +76,8 @@ export class SimpleSessionRuntime {
       titleSource: "prompt",
       prompt: cleanPrompt,
       status: "starting",
-      stepSessionId: null,
+      harness: parent?.harness ?? this.harnesses.default.id,
+      harnessSessionId: null,
       summary: "",
       handoffSummary: parent ? this.buildHandoff(parent) : "",
       messages: [this.message("user", cleanPrompt, now)],
@@ -120,7 +121,8 @@ export class SimpleSessionRuntime {
         titleSource: "import",
         prompt: input.prompt || title,
         status: "completed",
-        stepSessionId: null,
+        harness: input.origin.provider === "opencode" ? "opencode" : "stepcode",
+        harnessSessionId: null,
         summary: input.summary,
         handoffSummary: "",
         messages: input.messages,
@@ -252,14 +254,14 @@ export class SimpleSessionRuntime {
   private async runNode(node: CanvasNode): Promise<void> {
     if (this.runningNodes.has(node.id)) return;
     this.runningNodes.add(node.id);
-    let session: StepCodeSessionHandle | undefined;
+    let session: HarnessSessionHandle | undefined;
     try {
       const view = this.repository.getView(node.workspaceId);
       session = await this.startSession(node.workspaceId, node);
       this.sessions.set(node.id, session);
       this.updateNode(node.workspaceId, node.id, {
         status: "running",
-        stepSessionId: session.id,
+        harnessSessionId: session.id,
         error: null,
       }, "canvas.node_started");
 
@@ -298,9 +300,9 @@ export class SimpleSessionRuntime {
     }
   }
 
-  private async startSession(workspaceId: Id, node: CanvasNode): Promise<StepCodeSessionHandle> {
+  private async startSession(workspaceId: Id, node: CanvasNode): Promise<HarnessSessionHandle> {
     const view = this.repository.getView(workspaceId);
-    return this.adapter.startSession({
+    return this.harnesses.get(node.harness).startSession({
       workspaceId,
       taskId: node.id,
       role: node.parentNodeId ? "child" : "main",
@@ -327,12 +329,12 @@ export class SimpleSessionRuntime {
   }
 
   private async runSession(
-    session: StepCodeSessionHandle,
+    session: HarnessSessionHandle,
     prompt: string,
     workspaceId: Id,
     nodeId: Id,
   ): Promise<string> {
-    const events: StepCodeEvent[] = [];
+    const events: HarnessEvent[] = [];
     let replaying = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let unsubscribe = () => {};
@@ -357,34 +359,29 @@ export class SimpleSessionRuntime {
       if (replaying) return;
       armTimeout();
       events.push(event);
-      if (event.type === "message_end") {
-        const message = event.payload.message;
-        if (typeof message === "object" && message !== null && (message as { role?: unknown }).role === "assistant") {
-          this.appendMessage(workspaceId, nodeId, this.message("assistant", assistantDisplayText(messageContent(message))));
-        }
+      if (event.type === "assistant_message") {
+        this.appendMessage(workspaceId, nodeId, this.message("assistant", assistantDisplayText(event.text)));
       }
-      if (event.type === "tool_execution_start") {
-        const toolName = typeof event.payload.toolName === "string" ? event.payload.toolName : "tool";
-        this.appendMessage(workspaceId, nodeId, this.message("tool", `Running ${toolName}`, undefined, toolName));
+      if (event.type === "tool_start") {
+        this.appendMessage(workspaceId, nodeId, this.message("tool", `Running ${event.toolName}`, undefined, event.toolName));
       }
-      if (event.type === "tool_execution_end") {
-        const toolName = typeof event.payload.toolName === "string" ? event.payload.toolName : "tool";
-        this.appendMessage(workspaceId, nodeId, this.message("tool", `${toolName} finished`, undefined, toolName));
+      if (event.type === "tool_end") {
+        this.appendMessage(workspaceId, nodeId, this.message("tool", `${event.toolName} finished`, undefined, event.toolName));
       }
-      if (event.type === "agent_settled") {
+      if (event.type === "settled") {
         clearTimeout(timer);
         unsubscribe();
         resolve(assistantText(events));
       }
-      if (event.type === "session_failed") {
+      if (event.type === "failed") {
         clearTimeout(timer);
         unsubscribe();
-        reject(new Error(`StepCode session failed: ${JSON.stringify(event.payload)}`));
+        reject(new Error(`Session failed: ${event.message}`));
       }
     });
     replaying = false;
     armTimeout();
-    session.send({ type: "prompt", message: prompt }).catch((error) => {
+    session.send({ type: "prompt", text: prompt }).catch((error) => {
       clearTimeout(timer);
       unsubscribe();
       reject(error);
@@ -485,20 +482,6 @@ function resolveWorkspaceRoot(rootPath: string): string {
   return absolute;
 }
 
-function messageContent(message: object): string {
-  const content = (message as { content?: unknown }).content;
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content.map((block) => {
-      if (typeof block !== "object" || block === null) return "";
-      return (block as { type?: unknown; text?: unknown }).type === "text" && typeof (block as { text?: unknown }).text === "string"
-        ? (block as { text: string }).text
-        : "";
-    }).join("\n");
-  }
-  return "";
-}
-
 function assistantDisplayText(content: string): string {
   const start = content.indexOf("{");
   const end = content.lastIndexOf("}");
@@ -513,14 +496,10 @@ function assistantDisplayText(content: string): string {
   return content;
 }
 
-function assistantText(events: StepCodeEvent[]): string {
+function assistantText(events: HarnessEvent[]): string {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]!;
-    if (event.type !== "message_end") continue;
-    const message = event.payload.message;
-    if (typeof message !== "object" || message === null) continue;
-    if ((message as { role?: unknown }).role !== "assistant") continue;
-    return messageContent(message);
+    if (event.type === "assistant_message") return event.text;
   }
   return "";
 }

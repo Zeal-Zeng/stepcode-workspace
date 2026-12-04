@@ -1,4 +1,4 @@
-// Test/offline fallback only. Product planning is owned by StepCodeMainAgentRunner.
+// Test/offline fallback only. Product planning is owned by MainAgentRunner.
 import type { Artifact, Id, Session, TaskNode, WorkspaceView } from "@step-workspace/contracts";
 import type { AgentRunner, WorkspaceHost } from "./runtime.ts";
 
