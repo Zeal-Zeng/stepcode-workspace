@@ -438,6 +438,7 @@ export class SimpleSessionRuntime {
     nodeId: Id,
   ): Promise<string> {
     const events: HarnessEvent[] = [];
+    const activeToolMessages = new Map<string, string>();
     let replaying = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let unsubscribe = () => {};
@@ -466,10 +467,31 @@ export class SimpleSessionRuntime {
         this.appendMessage(workspaceId, nodeId, this.message("assistant", assistantDisplayText(event.text)));
       }
       if (event.type === "tool_start") {
-        this.appendMessage(workspaceId, nodeId, this.message("tool", `Running ${event.toolName}`, undefined, event.toolName));
+        const message = this.message("tool", `执行 ${event.toolName}`, undefined, {
+          toolName: event.toolName,
+          ...(event.toolCallId ? { toolCallId: event.toolCallId } : {}),
+          toolStatus: "running",
+          ...(event.input !== undefined ? { toolInput: event.input } : {}),
+        });
+        this.appendMessage(workspaceId, nodeId, message);
+        activeToolMessages.set(event.toolCallId ?? event.toolName, message.id);
       }
       if (event.type === "tool_end") {
-        this.appendMessage(workspaceId, nodeId, this.message("tool", `${event.toolName} finished`, undefined, event.toolName));
+        const key = event.toolCallId ?? event.toolName;
+        const messageId = activeToolMessages.get(key);
+        activeToolMessages.delete(key);
+        const exit = event.exitCode !== undefined ? ` · 退出码 ${event.exitCode}` : "";
+        const content = event.isError ? `${event.toolName} 执行失败${exit}` : `${event.toolName} 已完成${exit}`;
+        const details: Partial<Pick<CanvasMessage, "toolName" | "toolCallId" | "toolStatus" | "toolOutput" | "toolError" | "toolExitCode">> = {
+          toolName: event.toolName,
+          toolStatus: event.isError ? "error" : "completed",
+          ...(event.toolCallId ? { toolCallId: event.toolCallId } : {}),
+          ...(event.output !== undefined ? { toolOutput: event.output } : {}),
+          ...(event.error ? { toolError: event.error } : {}),
+          ...(event.exitCode !== undefined ? { toolExitCode: event.exitCode } : {}),
+        };
+        if (messageId) this.updateMessage(workspaceId, nodeId, messageId, { content, ...details });
+        else this.appendMessage(workspaceId, nodeId, this.message("tool", content, undefined, details));
       }
       if (event.type === "settled") {
         clearTimeout(timer);
@@ -538,19 +560,31 @@ export class SimpleSessionRuntime {
     return { title: null, summary: text.slice(0, 2000) || "Session completed", childSessions: [] };
   }
 
-  private message(role: CanvasMessage["role"], content: string, timestamp = new Date().toISOString(), toolName?: string): CanvasMessage {
+  private message(
+    role: CanvasMessage["role"],
+    content: string,
+    timestamp = new Date().toISOString(),
+    tool?: Partial<Pick<CanvasMessage, "toolName" | "toolCallId" | "toolStatus" | "toolInput" | "toolOutput" | "toolError" | "toolExitCode">>,
+  ): CanvasMessage {
     return {
       id: createId("msg"),
       role,
       content,
       timestamp,
-      ...(toolName ? { toolName } : {}),
+      ...tool,
     };
   }
 
-  private appendMessage(workspaceId: Id, nodeId: Id, message: CanvasMessage): void {
+  private appendMessage(workspaceId: Id, nodeId: Id, message: CanvasMessage): CanvasMessage {
+    this.updateNode(workspaceId, nodeId, { messages: [...this.getNode(workspaceId, nodeId).messages, message] }, "canvas.node_progress");
+    return message;
+  }
+
+  private updateMessage(workspaceId: Id, nodeId: Id, messageId: Id, patch: Partial<CanvasMessage>): void {
     const node = this.getNode(workspaceId, nodeId);
-    this.updateNode(workspaceId, nodeId, { messages: [...node.messages, message] }, "canvas.node_progress");
+    this.updateNode(workspaceId, nodeId, {
+      messages: node.messages.map((message) => message.id === messageId ? { ...message, ...patch } : message),
+    }, "canvas.node_progress");
   }
 
   private getNode(workspaceId: Id, nodeId: Id): CanvasNode {

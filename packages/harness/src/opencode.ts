@@ -249,15 +249,28 @@ class OpenCodeSession implements HarnessSessionHandle {
     const status = "state" in part && typeof part.state === "object" && part.state !== null && "status" in part.state
       ? part.state.status
       : undefined;
+    const state = "state" in part && typeof part.state === "object" && part.state !== null ? part.state : undefined;
     if (status === "pending" || status === "running") {
       if (this.activeTools.has(part.callID)) return;
       this.activeTools.add(part.callID);
-      this.emit({ type: "tool_start", toolName });
+      const input = state && "input" in state ? state.input : undefined;
+      this.emit({ type: "tool_start", toolName, toolCallId: part.callID, ...(input !== undefined ? { input } : {}) });
       return;
     }
     if (status === "completed" || status === "error") {
       if (!this.activeTools.delete(part.callID)) return;
-      this.emit({ type: "tool_end", toolName, isError: status === "error" });
+      const output = state && "content" in state ? toolContentText(state.content) : undefined;
+      const error = status === "error" && state && "error" in state ? errorMessage(state.error) : undefined;
+      const exitCode = state && "metadata" in state ? exitCodeOf(state.metadata) : undefined;
+      this.emit({
+        type: "tool_end",
+        toolName,
+        toolCallId: part.callID,
+        isError: status === "error",
+        ...(output !== undefined ? { output } : {}),
+        ...(error !== undefined ? { error } : {}),
+        ...(exitCode !== undefined ? { exitCode } : {}),
+      });
     }
   }
 
@@ -350,12 +363,35 @@ function textFromMessageResult(result: unknown): string {
 }
 
 function describeError(error: unknown): string {
+  return errorMessage(error) ?? "OpenCode session failed";
+}
+
+function errorMessage(error: unknown): string | undefined {
   if (typeof error === "string") return error;
-  if (typeof error === "object" && error !== null) {
-    if ("data" in error && typeof error.data === "object" && error.data !== null && "message" in error.data && typeof error.data.message === "string") {
-      return error.data.message;
-    }
-    if ("name" in error && typeof error.name === "string") return error.name;
+  if (typeof error !== "object" || error === null) return undefined;
+  const record = error as Record<string, unknown>;
+  for (const key of ["message", "data"] as const) {
+    const value = record[key];
+    if (typeof value === "string") return value;
+    if (typeof value === "object" && value !== null && "message" in value && typeof value.message === "string") return value.message;
   }
-  return "OpenCode session failed";
+  if ("name" in error && typeof error.name === "string") return error.name;
+  return undefined;
+}
+
+function toolContentText(content: unknown): string | undefined {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return undefined;
+  return content.map((item) => {
+    if (typeof item !== "object" || item === null || !("text" in item) || typeof item.text !== "string") return "";
+    return item.text;
+  }).filter(Boolean).join("\n");
+}
+
+function exitCodeOf(metadata: unknown): number | undefined {
+  if (typeof metadata !== "object" || metadata === null || !("exit" in metadata)) return undefined;
+  const exit = metadata.exit;
+  if (typeof exit === "number" && Number.isFinite(exit)) return exit;
+  if (typeof exit === "string" && /^-?\d+$/.test(exit)) return Number(exit);
+  return undefined;
 }

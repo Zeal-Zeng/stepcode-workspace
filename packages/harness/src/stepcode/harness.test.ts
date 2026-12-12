@@ -46,6 +46,30 @@ describe("normalizeStepCodeEvent", () => {
     })).toEqual({ type: "tool_start", toolName: "tool" });
   });
 
+  it("preserves tool arguments, output, errors and exit codes", () => {
+    expect(normalizeStepCodeEvent({
+      type: "tool_execution_start",
+      payload: { toolCallId: "call_1", toolName: "run_command", args: { command: "printf hello" } },
+    })).toEqual({ type: "tool_start", toolName: "run_command", toolCallId: "call_1", input: { command: "printf hello" } });
+    expect(normalizeStepCodeEvent({
+      type: "tool_execution_end",
+      payload: {
+        toolCallId: "call_1", toolName: "run_command", isError: false,
+        result: { content: [{ type: "text", text: "hello" }], details: { exitCode: 0 } },
+      },
+    })).toEqual({ type: "tool_end", toolName: "run_command", toolCallId: "call_1", isError: false, output: "hello", exitCode: 0 });
+    expect(normalizeStepCodeEvent({
+      type: "tool_execution_end",
+      payload: {
+        toolCallId: "call_2", toolName: "run_command", isError: true,
+        result: { content: [{ type: "text", text: "denied" }], details: { exitCode: 2 }, error: { message: "command failed" } },
+      },
+    })).toEqual({
+      type: "tool_end", toolName: "run_command", toolCallId: "call_2", isError: true,
+      output: "denied", error: "command failed", exitCode: 2,
+    });
+  });
+
   it("maps settle and failure, ignoring unrelated events", () => {
     expect(normalizeStepCodeEvent({ type: "agent_settled", payload: {} })).toEqual({ type: "settled" });
     expect(normalizeStepCodeEvent({ type: "session_failed", payload: { message: "boom" } }))

@@ -8,7 +8,7 @@ import {
   type OpencodeWorkspaceEvent,
   type SessionPort,
 } from "./rpc.ts";
-import { WorkspaceRuntime } from "./runtime.ts";
+import { WorkspaceRuntime, canvasMessages } from "./runtime.ts";
 import { WorkspaceStore, type StoragePort } from "./store.ts";
 
 class MemoryStorage implements StoragePort {
@@ -288,6 +288,43 @@ describe("OpenCode workspace runtime", () => {
 
     await runtime.syncWorkspace(view.workspace.id);
     expect(store.get(view.workspace.id).canvasNodes.find((node) => node.id === root.id)?.status).toBe("completed");
+  });
+
+  it("preserves native tool command details, output, errors and exit codes", () => {
+    const now = Date.now();
+    const messages = canvasMessages([{
+      id: "assistant_1",
+      type: "assistant",
+      time: { created: now, completed: now },
+      content: [
+        {
+          type: "tool", tool: "run_command", callID: "call_1",
+          state: {
+            status: "completed", input: { command: "printf hello" },
+            content: [{ type: "text", text: "hello" }], metadata: { exit: 0, truncated: false },
+          },
+        },
+        {
+          type: "tool", tool: "run_command", callID: "call_2",
+          state: {
+            status: "error", input: { command: "exit 2" },
+            content: [{ type: "text", text: "denied" }], error: { name: "ToolError", data: { message: "command failed" } },
+          },
+        },
+      ],
+    }]);
+
+    expect(messages).toEqual([
+      expect.objectContaining({
+        id: "assistant_1:call_1", role: "tool", toolName: "run_command", toolCallId: "call_1", toolStatus: "completed",
+        toolInput: { command: "printf hello" }, toolOutput: "hello", toolExitCode: 0,
+      }),
+      expect.objectContaining({
+        id: "assistant_1:call_2", role: "tool", toolName: "run_command", toolCallId: "call_2", toolStatus: "error",
+        toolInput: { command: "exit 2" }, toolOutput: "denied", toolError: "command failed",
+      }),
+    ]);
+    expect(() => canvasNodeSchema.shape.messages.parse(messages)).not.toThrow();
   });
 
   it("reloads workspace snapshots and event history from plugin storage", async () => {

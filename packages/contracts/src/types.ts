@@ -272,12 +272,20 @@ export interface ExternalSessionSummary {
   preview: string;
 }
 
+export type CanvasToolStatus = "pending" | "running" | "completed" | "error";
+
 export interface CanvasMessage {
   id: Id;
   role: CanvasMessageRole;
   content: string;
   timestamp: IsoDateTime;
   toolName?: string;
+  toolCallId?: string;
+  toolStatus?: CanvasToolStatus;
+  toolInput?: unknown;
+  toolOutput?: string;
+  toolError?: string;
+  toolExitCode?: number;
 }
 
 export type CanvasNodeTitleSource = "prompt" | "import" | "agent" | "user";

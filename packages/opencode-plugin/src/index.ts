@@ -12,7 +12,7 @@ import { WorkspaceRuntime, type EventSink } from "./runtime.ts";
 import { execute } from "./rpc-errors.ts";
 import { WorkspaceStore } from "./store.ts";
 
-function toNativeMessage(message: SessionMessageInfo): NativeMessage {
+export function toNativeMessage(message: SessionMessageInfo): NativeMessage {
   if (message.type === "user") {
     return { id: message.id, type: message.type, text: message.text, time: message.time };
   }
@@ -28,7 +28,13 @@ function toNativeMessage(message: SessionMessageInfo): NativeMessage {
           return {
             type: part.type,
             tool: part.name,
-            state: { status: part.state.status, input: part.state.input },
+            callID: part.id,
+            state: {
+              status: part.state.status,
+              input: part.state.input,
+              ...(part.state.status === "completed" ? { content: part.state.content, metadata: part.state.metadata } : {}),
+              ...(part.state.status === "error" ? { content: part.state.content, error: part.state.error } : {}),
+            },
           };
         }
         return { type: part.type };

@@ -61,11 +61,68 @@ describe("OpenCodeAdapter", () => {
     await sent;
     await settled;
 
-    expect(toolStarted).toEqual({ type: "tool_start", toolName: "read" });
-    expect(toolEnded).toEqual({ type: "tool_end", toolName: "read", isError: false });
+    expect(toolStarted).toEqual({ type: "tool_start", toolName: "read", toolCallId: "call_1" });
+    expect(toolEnded).toEqual({ type: "tool_end", toolName: "read", toolCallId: "call_1", isError: false });
     expect(said).toEqual({ type: "assistant_message", text: "calling read" });
     expect(recorder.events.filter((event) => event.type === "tool_end")).toHaveLength(1);
     expect(recorder.events.filter((event) => event.type === "assistant_message")).toHaveLength(1);
+  });
+
+  it("preserves command input, output and exit code in tool lifecycle events", async () => {
+    const server = new FakeOpenCodeServer();
+    server.holdMessage = true;
+    const adapter = openCode(server);
+    const handle = await adapter.startSession(options());
+    created.push(handle);
+    await server.streamReady;
+    const recorder = new EventRecorder(handle);
+
+    const settled = recorder.next((event) => event.type === "settled");
+    const sent = handle.send({ type: "prompt", text: "do it" });
+    server.push(toolPart("pending", { input: { command: "printf hello" } }));
+    const started = await recorder.next((event) => event.type === "tool_start");
+    server.push(toolPart("completed", {
+      input: { command: "printf hello" },
+      content: [{ type: "text", text: "hello" }],
+      metadata: { exit: 0, truncated: false },
+    }));
+    const ended = await recorder.next((event) => event.type === "tool_end");
+    server.release();
+    await sent;
+    await settled;
+
+    expect(started).toEqual({ type: "tool_start", toolName: "read", toolCallId: "call_1", input: { command: "printf hello" } });
+    expect(ended).toEqual({ type: "tool_end", toolName: "read", toolCallId: "call_1", isError: false, output: "hello", exitCode: 0 });
+  });
+
+  it("preserves tool errors and non-zero exit codes", async () => {
+    const server = new FakeOpenCodeServer();
+    server.holdMessage = true;
+    const adapter = openCode(server);
+    const handle = await adapter.startSession(options());
+    created.push(handle);
+    await server.streamReady;
+    const recorder = new EventRecorder(handle);
+
+    const settled = recorder.next((event) => event.type === "settled");
+    const sent = handle.send({ type: "prompt", text: "do it" });
+    server.push(toolPart("pending", { input: { command: "exit 2" } }));
+    await recorder.next((event) => event.type === "tool_start");
+    server.push(toolPart("error", {
+      input: { command: "exit 2" },
+      content: [{ type: "text", text: "permission denied" }],
+      error: { name: "ToolError", data: { message: "command rejected" } },
+      metadata: { exit: 2 },
+    }));
+    const ended = await recorder.next((event) => event.type === "tool_end");
+    server.release();
+    await sent;
+    await settled;
+
+    expect(ended).toEqual({
+      type: "tool_end", toolName: "read", toolCallId: "call_1", isError: true,
+      output: "permission denied", error: "command rejected", exitCode: 2,
+    });
   });
 
   it("reports a session error from the event stream as a failure", async () => {
@@ -179,10 +236,10 @@ function textPart(text: string): unknown {
   };
 }
 
-function toolPart(status: string): unknown {
+function toolPart(status: string, state: Record<string, unknown> = {}): unknown {
   return {
     type: "message.part.updated",
-    properties: { part: { sessionID: "ses_1", type: "tool", callID: "call_1", tool: "read", state: { status } } },
+    properties: { part: { sessionID: "ses_1", type: "tool", callID: "call_1", tool: "read", state: { status, ...state } } },
   };
 }
 
