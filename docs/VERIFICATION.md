@@ -158,4 +158,12 @@ corepack pnpm exec tsx .tmp/verify-bff-ws.ts
 - SQLite 重启恢复、旧 JSON 迁移、空数据库未完成迁移的恢复以及迁移后原 JSON 保持不变。
 - Web 审批卡片与审批 API 客户端。
 
-再次执行 `corepack pnpm check`，类型检查、134 个测试和全部构建通过。本轮未重启现有 `8788` 服务，也未停止或修改旧 `8787` 服务；真实窗口联调可在用户重启服务后执行。
+再次执行 `corepack pnpm check`，类型检查、134 个测试和全部构建通过。
+
+最终冒烟验证：
+
+- 仅重启 `8788` 联调服务，旧 `8787` 服务保持运行，PID 仍为 `386110`。
+- 首次启动将 `~/.step-workspace/workspaces.json` 迁移到 SQLite；原 JSON 的 SHA-256 在迁移和重启前后均为 `ab16356666743cd83c3afa4f2a14189c61237aca844d9c89f0c6080aa4ac68f7`。
+- `GET /api/workspaces` 返回 200；目标 Workspace 在迁移后和重启后均恢复为 3 个画布节点、37 个事件。
+- Web 入口与新构建 `index-B9gsXLQi.js` 均返回 200。
+- 修复提交 `64fbdf3` 已推送到 `feat/opencode-workspace-integration`。
