@@ -21,14 +21,14 @@ corepack pnpm check
 结果：**通过**。
 
 - 类型检查：`contracts`、`harness`、`opencode-plugin`、`server`、`web` 全部通过。
-- 测试：115 个全部通过。
-  - Web：25
-  - Harness：33
-  - OpenCode Plugin：10
-  - Server：47
+- 测试：122 个全部通过。
+  - Web：27
+  - Harness：36
+  - OpenCode Plugin：11
+  - Server：48
 - 构建：
-  - Web：`dist/assets/index-BPET6ztM.js`，510.81 kB
-  - Desktop GUI：`packages/opencode-plugin/dist/gui-experimental.cjs`，108.94 kB
+  - Web：`dist/assets/index-Bn0otfne.js`，512.61 kB
+  - Desktop GUI：`packages/opencode-plugin/dist/gui-experimental.cjs`，109.17 kB
   - Server / Contracts / Harness：TypeScript 构建通过
 
 非阻塞警告：
@@ -49,6 +49,8 @@ corepack pnpm check
 - `getEvents` 能回放 Workspace 事件。
 
 状态投影回归：OpenCode 的 `time.busy` 是历史时间戳，不会在完成后删除；插件现在优先根据 `outcome` / `time.idle` 判断完成状态，避免节点一直显示“运行中”。
+
+工具明细回归：通过真实 Session `ses_da16810dbffefUnwpD3LTLf0EW` 的 `message.list` 读取历史，经 `toNativeMessage()` 和 `canvasMessages()` 映射后，`shell` 调用保留完整 `command`、输出 `ok\n--- scan other_agent 提交 ---\n`、`toolStatus: completed` 和 `toolExitCode: 0`；运行中的调用保留输入参数并显示 `running`。映射不读取 `opencode.db`。
 
 ## 3. BFF 与 WebSocket
 
@@ -73,6 +75,7 @@ corepack pnpm exec tsx .tmp/verify-bff-ws.ts
 - 真实请求不存在的 Workspace 返回 HTTP 404，并保留插件错误消息；已修复 RPC 声明错误缺少 `data` 时被 OpenCode 包装为 `rpc.internal` 的问题。
 - WebSocket 实时收到 `canvas.node_renamed`。
 - 同一事件可通过 `GET /api/workspaces/:id/events?after=...` 回放。
+- 工具明细热加载后，测试 Workspace 的 25 条工具记录全部带有 `toolInput` 和 `toolOutput`；示例 `shell` 记录包含 `corepack pnpm exec tsx .tmp/verify-bff-ws.ts`、BFF/WebSocket 验证输出和退出码 0。
 
 ## 4. Web 画布
 
@@ -82,6 +85,7 @@ corepack pnpm exec tsx .tmp/verify-bff-ws.ts
 - Workspace 导航显示测试 Workspace。
 - 画布节点显示 `completed` 与 OpenCode 引擎徽标。
 - Inspector 显示真实 user / assistant 消息历史。
+- 工具组展开后显示每次调用的状态、命令/参数、输出、退出码和错误；长输出默认展示前 4000 字符，可手动展开完整内容。
 - WebSocket 连接状态为“已连接”。
 - 浏览器控制台无 error。
 
@@ -95,7 +99,7 @@ corepack pnpm exec tsx .tmp/verify-bff-ws.ts
 - 侧栏展示 Workspace 列表、完整 Session 树、运行状态、消息数量和摘要。
 - 订阅插件 `updated` 事件并自动刷新所选 Workspace。
 - 点击 Session 节点通过 `ctx.tabs.open` 打开原生 OpenCode Session。
-- 支持 `WebContentsView` 内嵌完整 Web 工作台。
+- 支持 `WebContentsView` 内嵌完整 Web 工作台，因此工具调用明细与 Web Inspector 一致。
 - GUI bundle 通过 Vite 预设构建为单个 CommonJS 文件。
 
 原生 Desktop 窗口的视觉检查需在 OpenCode Desktop 中执行命令 **Open Step Workspace**；当前 Shell 环境完成的是 GUI 类型检查、构建和插件热加载验证。
@@ -125,6 +129,8 @@ corepack pnpm exec tsx .tmp/verify-bff-ws.ts
 - `packages/opencode-plugin/src/runtime.test.ts`：运行时回归测试。
 - `packages/opencode-plugin/src/gui/session-tree.test.ts`：Session 树测试。
 - `apps/server/src/opencode-routes.ts`：OpenCode BFF、Zod 校验、WebSocket 桥接。
+- `apps/server/src/simple-session-runtime.ts`：将 Harness 工具开始/结束事件合并为一条调用记录。
+- `apps/web/src/features/inspector/ToolMessage.tsx`：命令参数、输出、退出码和错误的可展开展示。
 - `apps/server/src/app.ts`：OpenCode 后端模式与 RPC 错误映射。
 - `apps/server/test/opencode-routes.test.ts`：BFF / WebSocket 契约测试。
 - `README.md`、`docs/PRD.md`、`docs/SESSION_CANVAS.md`、`docs/IMPLEMENTATION_PLAN.md`：插件模式与 Desktop 使用说明。

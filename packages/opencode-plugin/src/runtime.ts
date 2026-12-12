@@ -35,13 +35,34 @@ function toolMessages(message: NativeMessage): OpencodeCanvasNode["messages"] {
   if (message.type !== "assistant") return [];
   return (message.content ?? [])
     .filter((part) => part.type === "tool")
-    .map((part) => {
+    .map((part, index) => {
       const toolName = part.tool ?? part.name;
+      const state = part.state;
+      const status = state?.status;
+      const toolStatus = status === "streaming" ? "pending"
+        : status === "pending" || status === "running" || status === "completed" || status === "error"
+          ? status
+          : undefined;
+      const output = nativeToolOutput(state?.content);
+      const error = status === "error" ? nativeErrorText(state?.error) : undefined;
+      const exitCode = nativeExitCode(state?.metadata);
+      const suffix = exitCode !== undefined ? ` · 退出码 ${exitCode}` : "";
+      const content = status === "error"
+        ? `工具 ${toolName ?? "unknown"} 执行失败${suffix}`
+        : status === "completed"
+          ? `工具 ${toolName ?? "unknown"} 已完成${suffix}`
+          : `执行 ${toolName ?? "unknown"}`;
       return {
-        id: `${message.id}:${toolName ?? "tool"}`,
+        id: `${message.id}:${part.callID ?? toolName ?? index}`,
         role: "tool" as const,
         ...(toolName ? { toolName } : {}),
-        content: part.state?.status === "error" ? "工具执行失败" : `工具 ${toolName ?? "unknown"}：${part.state?.status ?? "running"}`,
+        ...(part.callID ? { toolCallId: part.callID } : {}),
+        ...(toolStatus ? { toolStatus } : {}),
+        ...(state?.input !== undefined ? { toolInput: state.input } : {}),
+        ...(output !== undefined ? { toolOutput: output } : {}),
+        ...(error ? { toolError: error } : {}),
+        ...(exitCode !== undefined ? { toolExitCode: exitCode } : {}),
+        content,
         timestamp: iso(message.time?.completed ?? message.time?.created),
       };
     });
@@ -57,6 +78,35 @@ export function canvasMessages(messages: readonly NativeMessage[]): OpencodeCanv
     }
   }
   return result.slice(-MAX_MESSAGES);
+}
+
+function nativeToolOutput(content: unknown): string | undefined {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return undefined;
+  return content.map((item) => {
+    if (typeof item !== "object" || item === null || !("text" in item) || typeof item.text !== "string") return "";
+    return item.text;
+  }).filter(Boolean).join("\n");
+}
+
+function nativeErrorText(error: unknown): string | undefined {
+  if (typeof error === "string") return error;
+  if (typeof error !== "object" || error === null) return undefined;
+  const record = error as Record<string, unknown>;
+  for (const key of ["message", "data"] as const) {
+    const value = record[key];
+    if (typeof value === "string") return value;
+    if (typeof value === "object" && value !== null && "message" in value && typeof value.message === "string") return value.message;
+  }
+  return "name" in error && typeof error.name === "string" ? error.name : undefined;
+}
+
+function nativeExitCode(metadata: unknown): number | undefined {
+  if (typeof metadata !== "object" || metadata === null || !("exit" in metadata)) return undefined;
+  const exit = metadata.exit;
+  if (typeof exit === "number" && Number.isFinite(exit)) return exit;
+  if (typeof exit === "string" && /^-?\d+$/.test(exit)) return Number(exit);
+  return undefined;
 }
 
 export function sessionSummary(messages: readonly NativeMessage[]): string {

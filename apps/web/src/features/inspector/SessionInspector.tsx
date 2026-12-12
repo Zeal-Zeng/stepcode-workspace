@@ -3,6 +3,7 @@ import type { CanvasMessage, CanvasNode, ModelInfo, ModelRef } from "@step-works
 import { externalProviderLabels, formatTime, harnessLabels, isActive, sessionStatusLabels } from "../../shared/labels";
 import { Markdown } from "../../shared/Markdown";
 import { groupModelsByProvider } from "../../shared/models";
+import { ToolMessage } from "./ToolMessage";
 
 const WIDTH_KEY = "step-workspace.inspector-width";
 const MIN_WIDTH = 320;
@@ -92,7 +93,8 @@ function toEntries(messages: CanvasMessage[]): Entry[] {
 function toolSummary(messages: CanvasMessage[]): string {
   const counts = new Map<string, number>();
   for (const message of messages) {
-    if (message.content.endsWith("finished")) continue;
+    const active = message.toolStatus === "pending" || message.toolStatus === "running";
+    if (active || (!message.toolStatus && message.content.endsWith("finished"))) continue;
     const name = message.toolName ?? "tool";
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
@@ -299,7 +301,7 @@ export function SessionInspector({ node, nodes, models, pending, open, onClose, 
           {toEntries(node.messages).map((entry) => entry.kind === "tools" ? (
             <details key={entry.id} className="tool-group">
               <summary><span className="tool-icon">⚙</span>{toolSummary(entry.messages)}</summary>
-              <ul>{entry.messages.map((message) => <li key={message.id}><time>{formatTime(message.timestamp)}</time>{message.content}</li>)}</ul>
+              <ul>{entry.messages.map((message) => <ToolMessage key={message.id} message={message} />)}</ul>
             </details>
           ) : (
             <div key={entry.message.id} className={`bubble role-${entry.message.role}`}>

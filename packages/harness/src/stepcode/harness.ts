@@ -25,9 +25,28 @@ export function normalizeStepCodeEvent(event: StepCodeEvent): HarnessEvent | nul
       const name = typeof event.payload.toolName === "string" && event.payload.toolName
         ? event.payload.toolName
         : "tool";
-      return event.type === "tool_execution_end"
-        ? { type: "tool_end", toolName: name, isError: event.payload.isError === true }
-        : { type: "tool_start", toolName: name };
+      const toolCallId = typeof event.payload.toolCallId === "string" ? event.payload.toolCallId : undefined;
+      if (event.type === "tool_execution_end") {
+        const result = event.payload.result;
+        const output = toolResultText(result);
+        const exitCode = toolExitCode(result);
+        const error = event.payload.isError === true ? toolResultError(result) ?? undefined : undefined;
+        return {
+          type: "tool_end",
+          toolName: name,
+          isError: event.payload.isError === true,
+          ...(toolCallId ? { toolCallId } : {}),
+          ...(output !== undefined ? { output } : {}),
+          ...(exitCode !== undefined ? { exitCode } : {}),
+          ...(error ? { error } : {}),
+        };
+      }
+      return {
+        type: "tool_start",
+        toolName: name,
+        ...(toolCallId ? { toolCallId } : {}),
+        ...(event.payload.args !== undefined ? { input: event.payload.args } : {}),
+      };
     }
     case "agent_settled":
       return { type: "settled" };
@@ -99,4 +118,34 @@ function messageText(message: object): string {
     if (!("text" in block) || typeof block.text !== "string") return "";
     return block.text;
   }).join("\n");
+}
+
+function toolResultText(result: unknown): string | undefined {
+  if (typeof result === "string") return result;
+  if (typeof result !== "object" || result === null) return undefined;
+  const content = "content" in result ? result.content : undefined;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return undefined;
+  return content.map((block: unknown) => {
+    if (typeof block !== "object" || block === null || !("text" in block) || typeof block.text !== "string") return "";
+    return block.text;
+  }).filter(Boolean).join("\n");
+}
+
+function toolExitCode(result: unknown): number | undefined {
+  if (typeof result !== "object" || result === null || !("details" in result)) return undefined;
+  const details = result.details;
+  if (typeof details !== "object" || details === null || !("exitCode" in details)) return undefined;
+  const exitCode = details.exitCode;
+  if (typeof exitCode === "number" && Number.isFinite(exitCode)) return exitCode;
+  if (typeof exitCode === "string" && /^-?\d+$/.test(exitCode)) return Number(exitCode);
+  return undefined;
+}
+
+function toolResultError(result: unknown): string | undefined {
+  if (typeof result !== "object" || result === null || !("error" in result)) return undefined;
+  const error = result.error;
+  if (typeof error === "string") return error;
+  if (typeof error === "object" && error !== null && "message" in error && typeof error.message === "string") return error.message;
+  return undefined;
 }

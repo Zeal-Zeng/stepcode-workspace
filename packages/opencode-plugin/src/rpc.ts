@@ -28,6 +28,12 @@ export const canvasNodeSchema = z.object({
     content: z.string(),
     timestamp: iso,
     toolName: z.string().exactOptional(),
+    toolCallId: z.string().exactOptional(),
+    toolStatus: z.enum(["pending", "running", "completed", "error"]).exactOptional(),
+    toolInput: z.unknown().exactOptional(),
+    toolOutput: z.string().exactOptional(),
+    toolError: z.string().exactOptional(),
+    toolExitCode: z.number().exactOptional(),
   })),
   error: z.string().nullable(),
   origin: z.object({
@@ -238,7 +244,20 @@ export interface NativeMessage {
   type: string;
   time?: { created?: number; completed?: number };
   text?: string;
-  content?: Array<{ type?: string; text?: string; tool?: string; name?: string; state?: { status?: string; input?: unknown } }>;
+  content?: Array<{
+    type?: string;
+    text?: string;
+    tool?: string;
+    name?: string;
+    callID?: string;
+    state?: {
+      status?: string;
+      input?: unknown;
+      content?: unknown;
+      error?: unknown;
+      metadata?: unknown;
+    };
+  }>;
   error?: { name?: string; message?: string } | string;
   cost?: number;
   tokens?: NativeSession["tokens"];

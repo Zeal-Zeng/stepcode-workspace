@@ -26,8 +26,8 @@ export interface HarnessHealth {
  */
 export type HarnessEvent =
   | { type: "assistant_message"; text: string }
-  | { type: "tool_start"; toolName: string }
-  | { type: "tool_end"; toolName: string; isError: boolean }
+  | { type: "tool_start"; toolName: string; toolCallId?: string; input?: unknown }
+  | { type: "tool_end"; toolName: string; isError: boolean; toolCallId?: string; output?: string; error?: string; exitCode?: number }
   | { type: "settled" }
   | { type: "failed"; message: string };
 

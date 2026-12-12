@@ -20,12 +20,14 @@ class ScriptedSession implements HarnessSessionHandle {
     readonly id: string,
     private readonly response: unknown,
     private readonly prompts?: string[],
+    private readonly toolEvents: HarnessEvent[] = [],
   ) {}
 
   async send(input: HarnessInput): Promise<void> {
     this.sentInputs.push(input);
     if (input.type === "prompt") this.prompts?.push(input.text);
     const events: HarnessEvent[] = [
+      ...this.toolEvents,
       { type: "assistant_message", text: JSON.stringify(this.response) },
       { type: "settled" },
     ];
@@ -54,12 +56,14 @@ class ScriptedAdapter implements HarnessAdapter {
   readonly sessions: ScriptedSession[] = [];
   private counter = 0;
 
+  constructor(private readonly toolEvents: HarnessEvent[] = []) {}
+
   async startSession(options: StartSessionOptions): Promise<HarnessSessionHandle> {
     this.startOptions.push(options);
     const response = options.role === "child"
       ? { title: "Child result title", summary: "child completed", childSessions: [] }
       : { title: "Root result title", summary: "root completed", childSessions: [{ prompt: " investigate the child problem" }] };
-    const session = new ScriptedSession(`scripted-${++this.counter}`, response, this.prompts);
+    const session = new ScriptedSession(`scripted-${++this.counter}`, response, this.prompts, this.toolEvents);
     this.sessions.push(session);
     return session;
   }
@@ -195,6 +199,39 @@ describe("SimpleSessionRuntime", () => {
       expect(updated.summary).toBe("slow completed");
     } finally {
       vi.useRealTimers();
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps tool input, output, exit code and errors on one call record", async () => {
+    const repository = new InMemoryWorkspaceRepository();
+    const adapter = new ScriptedAdapter([
+      { type: "tool_start", toolName: "run_command", toolCallId: "call_1", input: { command: "printf hello" } },
+      { type: "tool_end", toolName: "run_command", toolCallId: "call_1", isError: false, output: "hello", exitCode: 0 },
+      { type: "tool_start", toolName: "run_command", toolCallId: "call_2", input: { command: "exit 2" } },
+      { type: "tool_end", toolName: "run_command", toolCallId: "call_2", isError: true, output: "failed", error: "command failed", exitCode: 2 },
+    ]);
+    const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([adapter]), { runTimeoutMs: 1000 });
+    const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-tool-details-test-"));
+    try {
+      const workspace = repository.createWorkspace({ name: "Tool details", rootPath });
+      const root = runtime.createNode(workspace.workspace.id, "Run commands");
+      await vi.waitFor(() => {
+        expect(repository.getView(workspace.workspace.id).canvasNodes.find((node) => node.id === root.id)?.status).toBe("completed");
+      });
+
+      const messages = repository.getView(workspace.workspace.id).canvasNodes.find((node) => node.id === root.id)!.messages;
+      expect(messages.filter((message) => message.role === "tool")).toEqual([
+        expect.objectContaining({
+          toolName: "run_command", toolCallId: "call_1", toolStatus: "completed",
+          toolInput: { command: "printf hello" }, toolOutput: "hello", toolExitCode: 0,
+        }),
+        expect.objectContaining({
+          toolName: "run_command", toolCallId: "call_2", toolStatus: "error",
+          toolInput: { command: "exit 2" }, toolOutput: "failed", toolError: "command failed", toolExitCode: 2,
+        }),
+      ]);
+    } finally {
       rmSync(rootPath, { recursive: true, force: true });
     }
   });
