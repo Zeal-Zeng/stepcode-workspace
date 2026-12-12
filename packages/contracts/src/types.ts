@@ -234,6 +234,8 @@ export interface HumanInputOption {
 export interface HumanInputRequest {
   id: Id;
   workspaceId: Id;
+  /** Tool dialogs are rendered separately from planning decisions. */
+  kind?: "decision" | "tool_approval";
   question: string;
   context: string;
   options: HumanInputOption[];
@@ -246,6 +248,8 @@ export interface HumanInputRequest {
   answeredBy: string | null;
   answer: Record<string, unknown> | null;
   decisionId: Id | null;
+  /** Engine-specific routing data for tool approval dialogs. */
+  metadata?: Record<string, unknown>;
   createdAt: IsoDateTime;
   deadlineAt: IsoDateTime | null;
   answeredAt: IsoDateTime | null;

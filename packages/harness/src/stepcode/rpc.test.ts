@@ -197,6 +197,63 @@ describe("RpcStepCodeSession", () => {
     stubborn.close();
   });
 
+  it("answers extension UI dialogs without waiting for a command response", async () => {
+    const { child, session } = await setup({ extensionUiTimeoutMs: 30 });
+    const listener = vi.fn();
+    session.subscribe(listener);
+    vi.useFakeTimers();
+    try {
+      child.stdout.write(JSON.stringify({
+        type: "extension_ui_request", id: "ui-1", method: "confirm", title: "Allow command?",
+      }) + "\n");
+      expect(listener).toHaveBeenCalledWith(expect.objectContaining({
+        type: "extension_ui_request",
+        payload: expect.objectContaining({ id: "ui-1", method: "confirm" }),
+      }));
+
+      await session.send({ type: "extension_ui_response", id: "ui-1", confirmed: true });
+      expect(child.writes.map((line) => JSON.parse(line))).toContainEqual({
+        type: "extension_ui_response", id: "ui-1", confirmed: true,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(child.writes.map((line) => JSON.parse(line))).not.toContainEqual({
+        type: "extension_ui_response", id: "ui-1", cancelled: true,
+      });
+
+      child.stdout.write(JSON.stringify({ type: "extension_ui_request", id: "ui-2", method: "notify", message: "hello" }) + "\n");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(child.writes.map((line) => JSON.parse(line))).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    await session.close();
+    child.close();
+  });
+
+  it("rejects unanswered extension UI dialogs after the configured timeout", async () => {
+    const { child, session } = await setup({ extensionUiTimeoutMs: 20 });
+    const listener = vi.fn();
+    session.subscribe(listener);
+    vi.useFakeTimers();
+    try {
+      child.stdout.write(JSON.stringify({
+        type: "extension_ui_request", id: "ui-timeout", method: "select", title: "Pick", options: ["A", "B"],
+      }) + "\n");
+      await vi.advanceTimersByTimeAsync(20);
+      expect(child.writes.map((line) => JSON.parse(line))).toContainEqual({
+        type: "extension_ui_response", id: "ui-timeout", cancelled: true,
+      });
+      expect(listener).toHaveBeenCalledWith(expect.objectContaining({
+        type: "extension_ui_timeout",
+        payload: { id: "ui-timeout", method: "select" },
+      }));
+    } finally {
+      vi.useRealTimers();
+    }
+    await session.close();
+    child.close();
+  });
+
   it("turns malformed protocol output into a session failure and terminates the child", async () => {
     const { child, session } = await setup({ shutdownTimeoutMs: 10 });
     const listener = vi.fn();

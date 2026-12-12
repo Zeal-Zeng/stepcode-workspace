@@ -200,6 +200,7 @@ export class WorkspaceRuntime implements WorkspaceHost {
     const view = this.getView(workspaceId);
     const request = view.humanInputs.find((candidate) => candidate.id === requestId);
     if (!request) throw notFound("Human input request not found");
+    if (request.kind === "tool_approval") throw conflict("Tool approvals must use the approvals endpoint");
     if (request.status !== "pending") throw conflict("Human input request has already been answered");
     if (input.optionId && !request.options.some((option) => option.id === input.optionId)) {
       throw invalidInput("Unknown human input option");

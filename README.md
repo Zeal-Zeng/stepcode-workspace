@@ -120,15 +120,17 @@ PORT=8788 WORKSPACE_BACKEND=opencode corepack pnpm --filter @step-workspace/serv
 
 插件模式使用 OpenCode 原生权限确认。BFF 持有服务发现与 Basic Auth 信息，浏览器只访问本地 BFF。Workspace 插件状态保存在 OpenCode Plugin Storage 中；原生 Session 历史通过 `client.message.list({ sessionID })` 读取。
 
+独立 Host 模式下，StepCode 的 `confirm`、`select`、`input`、`editor` 对话框会显示在 Web 和 Desktop 内嵌工作台的审批卡片中；用户明确选择后才会把应答发回引擎。超时、取消或停止会话默认拒绝，不会自动允许高风险操作。超时时间由 `WORKSPACE_APPROVAL_TIMEOUT_MS` 控制，默认 5 分钟。OpenCode 权限确认仍沿用 OpenCode 原生流程。
+
 会话标题：在 Inspector 中点击标题旁的 ✎ 或双击标题即可手动修改（Enter 保存，Esc 取消）。新会话首个回合完成后，Agent 返回的 `title` 会自动替换默认的提示词标题；手动改名优先，导入会话保留来源标题。
 
 独立 Host 模式下，Workspace、会话节点和事件会持久化到：
 
 ```text
-~/.step-workspace/workspaces.json
+~/.step-workspace/workspaces.sqlite
 ```
 
-后端重启后会自动恢复。StepCode 子进程本身不跨重启保活；恢复后继续聊天会基于节点历史重新建立会话。OpenCode 插件模式改用 OpenCode Plugin Storage，原生 Session 由 OpenCode 持久化。
+存储使用 SQLite WAL：每个事件只追加一条记录，每 100 个事件写一次紧凑快照，避免逐事件全量重写 JSON。首次启动检测到旧的 `workspaces.json` 时会自动迁移，原 JSON 保留作为备份。后端重启后会自动恢复；StepCode 子进程本身不跨重启保活，恢复后继续聊天会基于节点历史重新建立会话。OpenCode 插件模式改用 OpenCode Plugin Storage，原生 Session 由 OpenCode 持久化。
 
 常用命令：
 
@@ -191,7 +193,9 @@ Demo 仅使用本地模拟数据，不连接真实 StepCode、模型、账号或
 - `packages/harness`：执行引擎适配层。StepCode 走 RPC/JSONL，OpenCode 走 HTTP + SSE，上层只消费归一化事件
 - `packages/opencode-plugin`：OpenCode V2 Server/GUI/RPC 插件、Workspace Storage、Session 树运行时、Desktop 侧栏与内嵌视图
 - `apps/server`：Fastify REST/WebSocket BFF、Workspace 仓库、会话树运行时、父子 Session handoff、Agent 自动派生
-- `apps/web`：React + React Flow 会话画布、新建根/子会话、节点 Inspector 和实时事件同步
+- `apps/web`：React + React Flow 会话画布、新建根/子会话、节点 Inspector、工具调用明细、审批卡片和实时事件同步
+- StepCode 审批：`extension_ui_request/response` 桥接、Web/Desktop 应答、超时默认拒绝
+- 独立 Host 持久化：SQLite WAL 增量事件写入、周期快照和旧 JSON 自动迁移
 - 引擎选择：`WORKSPACE_HARNESS=stepcode|opencode`（默认 `stepcode`）；OpenCode 另需 `OPENCODE_SERVER_URL`、可选 `OPENCODE_MODEL`、`OPENCODE_PERMISSION_MODE=allow|deny`
 - OpenCode 插件模式：`WORKSPACE_BACKEND=opencode`，通过 `step-workspace.*` RPC 访问原生 Session
 - 会话树自动派生与手动子会话已通过回归测试
@@ -201,9 +205,9 @@ Demo 仅使用本地模拟数据，不连接真实 StepCode、模型、账号或
 
 当前限制：
 
-- 独立 Host 模式把 Workspace 元数据持久化到本地 JSON；插件模式使用 OpenCode Plugin Storage。
+- 独立 Host 模式使用本地 SQLite；插件模式使用 OpenCode Plugin Storage。
 - 原生 Session 由 OpenCode 持久化；插件不直接读写 `opencode.db`。
 - 真实 Agent 会使用本机 OpenCode / StepCode 凭据并消耗模型 Token。
 - 插件模式暂不支持导入 Claude Code 会话；独立 Host 模式仍支持双来源导入。
-- 尚未实现 SQLite/PostgreSQL 持久化、完整预算调度和多人协作。
-- Web 构建有约 508 kB 主 chunk 警告，不影响运行。
+- 尚未实现 PostgreSQL、完整预算调度和多人协作。
+- Web 构建有约 515 kB 主 chunk 警告，不影响运行。

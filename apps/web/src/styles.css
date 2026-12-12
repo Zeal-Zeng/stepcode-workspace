@@ -255,6 +255,38 @@ kbd {
 .activity span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workspace .react-flow__controls { bottom: 56px; }
 
+/* ---------- Approvals ---------- */
+.approval-stack {
+  position: fixed; z-index: 40; top: calc(var(--topbar-h) + 12px); left: 50%;
+  transform: translateX(-50%); width: min(680px, calc(100vw - 32px));
+  display: grid; gap: 10px; pointer-events: none;
+}
+.approval-card {
+  pointer-events: auto; padding: 14px 16px; border: 1px solid #e7c7a2;
+  border-radius: 12px; background: #fffdf8; box-shadow: var(--shadow-lg);
+}
+.approval-card header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.approval-kicker { color: #a15c12; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.approval-card h3 { margin-top: 2px; font-size: 15px; }
+.approval-card header time { flex: none; color: var(--muted); font-size: 12px; }
+.approval-context {
+  margin: 10px 0 12px; padding: 10px 12px; max-height: 240px; overflow: auto;
+  border: 1px solid #eee2d2; border-radius: 8px; background: #fff;
+  font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.approval-actions, .approval-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.approval-input { display: flex; gap: 8px; align-items: flex-start; }
+.approval-input input, .approval-input textarea {
+  flex: 1; min-width: 0; padding: 7px 9px; border: 1px solid var(--line-strong);
+  border-radius: 8px; background: var(--surface); resize: vertical;
+}
+.approval-card footer {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-top: 12px; padding-top: 10px; border-top: 1px solid #f0e4d5;
+  color: var(--muted); font-size: 12px;
+}
+
 /* ---------- Inspector ---------- */
 .inspector {
   grid-area: inspector; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden;

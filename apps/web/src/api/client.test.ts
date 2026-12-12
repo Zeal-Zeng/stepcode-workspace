@@ -29,6 +29,16 @@ describe("api client", () => {
     await expect(api.getWorkspace("missing")).rejects.toMatchObject({ name: "ApiRequestError", code: "not_found", message: "Missing workspace" });
   });
 
+  it("posts approval answers to the dedicated endpoint", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ workspace: { workspace: { id: "ws_1" } } }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(api.answerApproval("ws_1", "hir_1", { confirmed: true })).resolves.toEqual({ workspace: { workspace: { id: "ws_1" } } });
+    expect(fetchMock).toHaveBeenCalledWith("/api/workspaces/ws_1/approvals/hir_1/answer", expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ confirmed: true }),
+    }));
+  });
+
   it("uses after sequence for event history", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ events: [], lastSequence: 8 }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);

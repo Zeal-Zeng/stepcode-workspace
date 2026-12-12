@@ -124,6 +124,64 @@ describe("WebSocket", () => {
   });
 });
 
+describe("Tool approval API", () => {
+  it("routes an explicit denial back to the harness and persists the answer", async () => {
+    const adapter = new ApprovalAdapter();
+    const rootPath = mkdtempSync(join(tmpdir(), "step-approval-api-"));
+    app = await createApp({ harnesses: [adapter] });
+    await app.ready();
+    try {
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/workspaces",
+        payload: { name: "Approval API", rootPath },
+      });
+      const workspaceId = created.json().workspace.workspace.id;
+      const node = await app.inject({
+        method: "POST",
+        url: `/api/workspaces/${workspaceId}/nodes`,
+        payload: { prompt: "Run risky command" },
+      });
+      expect(node.statusCode).toBe(201);
+
+      await vi.waitFor(async () => {
+        const view = await app!.inject({ method: "GET", url: `/api/workspaces/${workspaceId}` });
+        expect(view.json().workspace.humanInputs).toHaveLength(1);
+      });
+      const before = await app.inject({ method: "GET", url: `/api/workspaces/${workspaceId}` });
+      const request = before.json().workspace.humanInputs[0];
+      expect(request.kind).toBe("tool_approval");
+
+      const wrongEndpoint = await app.inject({
+        method: "POST",
+        url: `/api/workspaces/${workspaceId}/human-inputs/${request.id}/answer`,
+        payload: { confirmed: false },
+      });
+      expect(wrongEndpoint.statusCode).toBe(409);
+      expect(wrongEndpoint.json().message).toContain("approvals endpoint");
+      expect(adapter.session.responses).not.toContainEqual({ type: "approval_response", requestId: "ui-1", confirmed: false });
+
+      const answered = await app.inject({
+        method: "POST",
+        url: `/api/workspaces/${workspaceId}/approvals/${request.id}/answer`,
+        payload: { confirmed: false },
+      });
+      expect(answered.statusCode).toBe(200);
+      expect(answered.json().workspace.humanInputs[0].status).toBe("answered");
+      expect(adapter.session.responses).toContainEqual({ type: "approval_response", requestId: "ui-1", confirmed: false });
+
+      const repeated = await app.inject({
+        method: "POST",
+        url: `/api/workspaces/${workspaceId}/approvals/${request.id}/answer`,
+        payload: { confirmed: true },
+      });
+      expect(repeated.statusCode).toBe(409);
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("Model selection API", () => {
   it("lists models from the engine CLI", async () => {
     const fixture = mkdtempSync(join(tmpdir(), "step-models-api-"));
@@ -325,6 +383,58 @@ class InstantSession implements HarnessSessionHandle {
 
   async close(): Promise<void> {
     this.listeners.clear();
+  }
+}
+
+class ApprovalSession implements HarnessSessionHandle {
+  readonly id = "approval-1";
+  readonly responses: HarnessInput[] = [];
+  private readonly listeners = new Set<(event: HarnessEvent) => void>();
+
+  send(input: HarnessInput): Promise<void> {
+    this.responses.push(input);
+    if (input.type === "prompt") {
+      this.emit({
+        type: "approval_requested",
+        requestId: "ui-1",
+        method: "confirm",
+        title: "允许执行高风险命令？",
+        message: "git reset --hard origin/main",
+        details: { command: "git reset --hard origin/main" },
+      });
+    }
+    if (input.type === "approval_response") {
+      this.emit({ type: "assistant_message", text: JSON.stringify({ summary: "handled", childSessions: [] }) });
+      this.emit({ type: "settled" });
+    }
+    return Promise.resolve();
+  }
+
+  subscribe(listener: (event: HarnessEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  async close(): Promise<void> {
+    this.listeners.clear();
+  }
+
+  private emit(event: HarnessEvent): void {
+    for (const listener of this.listeners) listener(event);
+  }
+}
+
+class ApprovalAdapter implements HarnessAdapter {
+  readonly id = "stepcode" as const;
+  readonly name = "approval";
+  readonly session = new ApprovalSession();
+
+  async startSession(): Promise<HarnessSessionHandle> {
+    return this.session;
+  }
+
+  async healthCheck(): Promise<{ ok: boolean; version: string }> {
+    return { ok: true, version: "approval-1" };
   }
 }
 

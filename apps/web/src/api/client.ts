@@ -4,6 +4,7 @@ import type {
   EventHistoryResponse,
   ExternalSessionProvider,
   ExternalSessionsResponse,
+  HumanInputAnswerInput,
   ImportExternalSessionsInput,
   ImportExternalSessionsResponse,
   ModelRef,
@@ -67,6 +68,8 @@ export const api = {
     }),
   sendNodeMessage: (id: string, nodeId: string, message: string) =>
     post<{ node: CanvasNode }>(`/api/workspaces/${id}/nodes/${nodeId}/messages`, { message }),
+  answerApproval: (id: string, requestId: string, answer: HumanInputAnswerInput) =>
+    post<WorkspaceResponse>(`/api/workspaces/${id}/approvals/${requestId}/answer`, answer),
   getEvents: (id: string, after: number) =>
     request<EventHistoryResponse>(`/api/workspaces/${id}/events?after=${after}`),
   listExternalSessions: (id: string, provider?: ExternalSessionProvider) =>

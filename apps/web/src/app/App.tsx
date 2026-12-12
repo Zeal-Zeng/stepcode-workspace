@@ -8,6 +8,7 @@ import { CreateWorkspaceModal } from "../features/workspace/CreateWorkspaceModal
 import { SessionCanvas } from "../features/canvas/SessionCanvas";
 import { archivedIds } from "../features/canvas/sessionCanvasModel";
 import { SessionInspector } from "../features/inspector/SessionInspector";
+import { ApprovalPanel } from "../features/approvals/ApprovalPanel";
 import { NewSessionModal } from "../features/session/NewSessionModal";
 import { ImportSessionsModal } from "../features/import/ImportSessionsModal";
 
@@ -47,6 +48,10 @@ export function App() {
   const activeCount = nodes.length - archived.size;
   const hiddenCount = showArchived ? 0 : archived.size;
   const selectedNode = nodes.find((node) => node.id === selectedNodeId) ?? null;
+  const pendingApprovals = useMemo(
+    () => (view?.humanInputs ?? []).filter((request) => request.kind === "tool_approval" && request.status === "pending"),
+    [view],
+  );
   const inspectorOpen = selectedNode !== null;
   const runningCount = nodes.filter((node) => isActive(node.status)).length;
   const selectedWorkspace = workspaces.find((item) => item.id === selectedId);
@@ -176,6 +181,8 @@ export function App() {
           </div>
         )}
       </main>
+
+      <ApprovalPanel requests={pendingApprovals} pending={pending} onAnswer={workspace.answerApproval} />
 
       {inspectorOpen && <button className="inspector-scrim" aria-label="关闭详情" onClick={clearSelection} />}
       <SessionInspector

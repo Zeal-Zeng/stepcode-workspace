@@ -1,5 +1,6 @@
 import type {
   HarnessAdapter,
+  HarnessApprovalMethod,
   HarnessEvent,
   HarnessHealth,
   HarnessInput,
@@ -48,6 +49,45 @@ export function normalizeStepCodeEvent(event: StepCodeEvent): HarnessEvent | nul
         ...(event.payload.args !== undefined ? { input: event.payload.args } : {}),
       };
     }
+    case "extension_ui_request": {
+      const method = event.payload.method;
+      const requestId = event.payload.id;
+      if (!isApprovalMethod(method) || typeof requestId !== "string" || !requestId) return null;
+      const {
+        id: _id,
+        method: _method,
+        title: _title,
+        message: _message,
+        options: _options,
+        prefill: _prefill,
+        placeholder: _placeholder,
+        timeout: _timeout,
+        ...details
+      } = event.payload;
+      const timeoutMs = typeof event.payload.timeout === "number" && Number.isFinite(event.payload.timeout)
+        ? Math.max(0, event.payload.timeout)
+        : undefined;
+      return {
+        type: "approval_requested",
+        requestId,
+        method,
+        ...(typeof event.payload.title === "string" ? { title: event.payload.title } : {}),
+        ...(typeof event.payload.message === "string" ? { message: event.payload.message } : {}),
+        ...(Array.isArray(event.payload.options)
+          ? { options: event.payload.options.filter((option): option is string => typeof option === "string") }
+          : {}),
+        ...(typeof event.payload.prefill === "string" ? { prefill: event.payload.prefill } : {}),
+        ...(typeof event.payload.placeholder === "string" ? { placeholder: event.payload.placeholder } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        details,
+      };
+    }
+    case "extension_ui_timeout": {
+      const requestId = event.payload.id;
+      return typeof requestId === "string" && requestId
+        ? { type: "approval_expired", requestId }
+        : null;
+    }
     case "agent_settled":
       return { type: "settled" };
     case "session_failed":
@@ -73,6 +113,14 @@ export class StepCodeHarnessSession implements HarnessSessionHandle {
         return this.session.send({ type: "abort" });
       case "set_model":
         return this.session.send({ type: "set_model", provider: input.provider, modelId: input.modelId });
+      case "approval_response":
+        return this.session.send({
+          type: "extension_ui_response",
+          id: input.requestId,
+          ...(input.confirmed !== undefined ? { confirmed: input.confirmed } : {}),
+          ...(input.value !== undefined ? { value: input.value } : {}),
+          ...(input.cancelled !== undefined ? { cancelled: input.cancelled } : {}),
+        });
     }
   }
 
@@ -105,6 +153,10 @@ export class StepCodeHarnessAdapter implements HarnessAdapter {
 
 export function createStepCodeHarness(options: RpcStepCodeAdapterOptions = {}): StepCodeHarnessAdapter {
   return new StepCodeHarnessAdapter(createRpcStepCodeAdapter(options));
+}
+
+function isApprovalMethod(value: unknown): value is HarnessApprovalMethod {
+  return value === "confirm" || value === "select" || value === "input" || value === "editor";
 }
 
 function messageText(message: object): string {

@@ -128,6 +128,9 @@ class OpenCodeSession implements HarnessSessionHandle {
         return Promise.resolve();
       case "prompt":
         return this.prompt(input.text);
+      case "approval_response":
+        // OpenCode permission requests are answered by the adapter's native policy.
+        return Promise.resolve();
     }
   }
 

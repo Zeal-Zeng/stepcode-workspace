@@ -70,6 +70,15 @@ const answerSchema = z.object({
   message: "An option, text answer, or confirmation is required",
 });
 
+const approvalAnswerSchema = z.object({
+  optionId: z.string().min(1).optional(),
+  text: z.string().min(1).optional(),
+  confirmed: z.boolean().optional(),
+  cancelled: z.boolean().optional(),
+}).refine((value) => value.optionId !== undefined || value.text !== undefined || value.confirmed !== undefined || value.cancelled !== undefined, {
+  message: "An option, text answer, confirmation, or cancellation is required",
+});
+
 const eventsQuerySchema = z.object({
   after: z.string().regex(/^\d+$/).optional(),
 });
@@ -154,6 +163,7 @@ export function createHarnessRegistry(env: NodeJS.ProcessEnv = process.env): Har
       commandTimeoutMs: 120_000,
       startupTimeoutMs: 15_000,
       shutdownTimeoutMs: 5_000,
+      extensionUiTimeoutMs: envDuration("WORKSPACE_APPROVAL_TIMEOUT_MS", 5 * 60_000),
     }),
     opencode: new OpenCodeAdapter({
       ...(env.OPENCODE_SERVER_URL?.trim() ? { serverUrl: env.OPENCODE_SERVER_URL.trim() } : {}),
@@ -175,10 +185,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   await app.register(cors, { origin: true });
   await app.register(websocket);
 
-  const defaultDataFile = join(homedir(), ".step-workspace", "workspaces.json");
+  const defaultDataFile = join(homedir(), ".step-workspace", "workspaces.sqlite");
   const repository = new InMemoryWorkspaceRepository(
     options.dataFile ?? (process.env.NODE_ENV === "test" ? undefined : defaultDataFile),
   );
+  app.addHook("onClose", async () => repository.close());
   const harnesses = options.harnesses ? new HarnessRegistry(options.harnesses) : createHarnessRegistry();
   const modelCatalog = new ModelCatalog({ executable: resolveStepCodeBinary() });
 
@@ -208,7 +219,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     stepcodeBinary: resolveStepCodeBinary(),
     runIdleTimeoutMs: runTimeoutMs,
   }, "Harness runtime configured");
-  const simpleRuntime = new SimpleSessionRuntime(repository, harnesses, { runTimeoutMs });
+  const approvalTimeoutMs = envDuration("WORKSPACE_APPROVAL_TIMEOUT_MS", 5 * 60_000);
+  const simpleRuntime = new SimpleSessionRuntime(repository, harnesses, { runTimeoutMs, approvalTimeoutMs });
   const externalSessionOptions = options.externalSessions ?? {};
   let activeRunner: AgentRunner;
   const runtime = new WorkspaceRuntime(repository, {
@@ -392,6 +404,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     const { id, requestId } = request.params as { id: string; requestId: string };
     const input = answerSchema.parse(request.body) as HumanInputAnswerInput;
     return { workspace: await runtime.answerHumanInput(id, requestId, input) };
+  });
+
+  app.post("/api/workspaces/:id/approvals/:requestId/answer", async (request) => {
+    const { id, requestId } = request.params as { id: string; requestId: string };
+    const input = approvalAnswerSchema.parse(request.body) as HumanInputAnswerInput;
+    return { workspace: await simpleRuntime.answerApproval(id, requestId, input) };
   });
 
   app.get("/api/workspaces/:id/events", async (request) => {

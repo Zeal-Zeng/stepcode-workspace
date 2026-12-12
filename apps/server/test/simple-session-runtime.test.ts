@@ -173,6 +173,79 @@ class PacedAdapter implements HarnessAdapter {
   }
 }
 
+class ApprovalSession implements HarnessSessionHandle {
+  readonly responses: HarnessInput[] = [];
+  private readonly listeners = new Set<(event: HarnessEvent) => void>();
+
+  constructor(
+    readonly id = "approval-session",
+    private readonly requestId = "ui-1",
+  ) {}
+
+  send(input: HarnessInput): Promise<void> {
+    this.responses.push(input);
+    if (input.type === "prompt") {
+      this.emit({
+        type: "approval_requested",
+        requestId: this.requestId,
+        method: "confirm",
+        title: "允许执行高风险命令？",
+        message: "git reset --hard origin/main",
+        details: { command: "git reset --hard origin/main", cwd: "/tmp/project" },
+      });
+      return Promise.resolve();
+    }
+    if (input.type === "approval_response") {
+      this.emit({ type: "assistant_message", text: JSON.stringify({ summary: "approval handled", childSessions: [] }) });
+      this.emit({ type: "settled" });
+    }
+    return Promise.resolve();
+  }
+
+  subscribe(listener: (event: HarnessEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  async close(): Promise<void> {
+    this.listeners.clear();
+  }
+
+  private emit(event: HarnessEvent): void {
+    for (const listener of this.listeners) listener(event);
+  }
+}
+
+class ApprovalAdapter implements HarnessAdapter {
+  readonly id = "stepcode" as const;
+  readonly name = "approval";
+  readonly session = new ApprovalSession();
+
+  async startSession(): Promise<HarnessSessionHandle> {
+    return this.session;
+  }
+
+  async healthCheck(): Promise<{ ok: boolean; version: string }> {
+    return { ok: true, version: "approval-1" };
+  }
+}
+
+class ConcurrentApprovalAdapter implements HarnessAdapter {
+  readonly id = "stepcode" as const;
+  readonly name = "concurrent-approval";
+  readonly sessions: ApprovalSession[] = [];
+
+  async startSession(): Promise<HarnessSessionHandle> {
+    const session = new ApprovalSession(`approval-${this.sessions.length + 1}`);
+    this.sessions.push(session);
+    return session;
+  }
+
+  async healthCheck(): Promise<{ ok: boolean; version: string }> {
+    return { ok: true, version: "concurrent-approval-1" };
+  }
+}
+
 function createRuntime(): { runtime: SimpleSessionRuntime; repository: InMemoryWorkspaceRepository; rootPath: string; adapter: ScriptedAdapter } {
   const repository = new InMemoryWorkspaceRepository();
   const adapter = new ScriptedAdapter();
@@ -232,6 +305,95 @@ describe("SimpleSessionRuntime", () => {
         }),
       ]);
     } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("creates a tool approval request and sends the user's answer back to the harness", async () => {
+    const repository = new InMemoryWorkspaceRepository();
+    const adapter = new ApprovalAdapter();
+    const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([adapter]), { runTimeoutMs: 1000, approvalTimeoutMs: 1000 });
+    const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-approval-test-"));
+    try {
+      const workspace = repository.createWorkspace({ name: "Approval", rootPath });
+      const root = runtime.createNode(workspace.workspace.id, "Run risky command");
+      await vi.waitFor(() => {
+        expect(repository.getView(workspace.workspace.id).humanInputs).toHaveLength(1);
+      });
+      const request = repository.getView(workspace.workspace.id).humanInputs[0]!;
+      expect(request).toMatchObject({
+        kind: "tool_approval",
+        status: "pending",
+        question: "允许执行高风险命令？",
+        blockingScope: [root.id],
+      });
+      expect(request.context).toContain("git reset --hard origin/main");
+      expect(request.metadata).toMatchObject({ nodeId: root.id, harnessRequestId: "ui-1", method: "confirm" });
+
+      await runtime.answerApproval(workspace.workspace.id, request.id, { confirmed: true });
+      await vi.waitFor(() => {
+        expect(repository.getView(workspace.workspace.id).canvasNodes.find((node) => node.id === root.id)?.status).toBe("completed");
+      });
+      expect(adapter.session.responses).toContainEqual({ type: "approval_response", requestId: "ui-1", confirmed: true });
+      expect(repository.getView(workspace.workspace.id).humanInputs[0]?.status).toBe("answered");
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("expires unanswered tool approvals and cancels the engine dialog", async () => {
+    const repository = new InMemoryWorkspaceRepository();
+    const adapter = new ApprovalAdapter();
+    const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([adapter]), { runTimeoutMs: 1000, approvalTimeoutMs: 30 });
+    const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-approval-timeout-test-"));
+    try {
+      const workspace = repository.createWorkspace({ name: "Approval timeout", rootPath });
+      const root = runtime.createNode(workspace.workspace.id, "Run risky command");
+      await vi.waitFor(() => {
+        expect(repository.getView(workspace.workspace.id).humanInputs[0]?.status).toBe("expired");
+      });
+      expect(adapter.session.responses).toContainEqual({ type: "approval_response", requestId: "ui-1", cancelled: true });
+      await vi.waitFor(() => {
+        expect(repository.getView(workspace.workspace.id).canvasNodes.find((node) => node.id === root.id)?.status).toBe("completed");
+      });
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("scopes duplicate harness request ids to their own session", async () => {
+    const repository = new InMemoryWorkspaceRepository();
+    const adapter = new ConcurrentApprovalAdapter();
+    const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([adapter]), { runTimeoutMs: 1000, approvalTimeoutMs: 1000 });
+    const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-approval-scope-test-"));
+    const workspace = repository.createWorkspace({ name: "Approval scope", rootPath });
+    try {
+      const first = runtime.createNode(workspace.workspace.id, "First risky command");
+      const second = runtime.createNode(workspace.workspace.id, "Second risky command");
+      await vi.waitFor(() => {
+        expect(repository.getView(workspace.workspace.id).humanInputs).toHaveLength(2);
+      });
+      const requests = repository.getView(workspace.workspace.id).humanInputs;
+      const firstRequest = requests.find((request) => request.metadata?.nodeId === first.id)!;
+      const secondRequest = requests.find((request) => request.metadata?.nodeId === second.id)!;
+      expect(firstRequest.metadata?.harnessRequestId).toBe("ui-1");
+      expect(secondRequest.metadata?.harnessRequestId).toBe("ui-1");
+
+      await runtime.answerApproval(workspace.workspace.id, firstRequest.id, { confirmed: true });
+      await vi.waitFor(() => {
+        expect(repository.getView(workspace.workspace.id).canvasNodes.find((node) => node.id === first.id)?.status).toBe("completed");
+      });
+      expect(repository.getView(workspace.workspace.id).humanInputs.find((request) => request.id === secondRequest.id)?.status).toBe("pending");
+      expect(adapter.sessions.flatMap((session) => session.responses).filter((input) => input.type === "approval_response")).toHaveLength(1);
+
+      await runtime.answerApproval(workspace.workspace.id, secondRequest.id, { confirmed: false });
+      await vi.waitFor(() => {
+        expect(repository.getView(workspace.workspace.id).canvasNodes.find((node) => node.id === second.id)?.status).toBe("completed");
+      });
+    } finally {
+      for (const request of repository.getView(workspace.workspace.id).humanInputs.filter((candidate) => candidate.status === "pending")) {
+        await runtime.answerApproval(workspace.workspace.id, request.id, { cancelled: true }).catch(() => undefined);
+      }
       rmSync(rootPath, { recursive: true, force: true });
     }
   });
