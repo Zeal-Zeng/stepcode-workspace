@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import type {
   CreateWorkspaceInput,
   Workspace,
@@ -26,6 +27,30 @@ interface StoredWorkspace {
   view: WorkspaceView;
   events: WorkspaceEvent[];
 }
+
+interface SqliteStatementLike {
+  run(...params: unknown[]): unknown;
+  get(...params: unknown[]): unknown;
+  all(...params: unknown[]): unknown[];
+}
+
+interface SqliteDatabaseLike {
+  exec(sql: string): void;
+  prepare(sql: string): SqliteStatementLike;
+  close(): void;
+}
+
+interface WorkspaceRow {
+  id: string;
+  snapshot_json: string;
+  snapshot_sequence: number;
+}
+
+interface EventRow {
+  event_json: string;
+}
+
+const SNAPSHOT_EVERY = 100;
 
 const defaultPolicy: WorkspacePolicy = {
   maxConcurrency: 4,
@@ -65,9 +90,23 @@ function emptyView(workspace: Workspace): WorkspaceView {
 export class InMemoryWorkspaceRepository {
   private readonly workspaces = new Map<string, StoredWorkspace>();
   private readonly listeners = new Set<WorkspaceEventListener>();
+  private readonly database: SqliteDatabaseLike | undefined;
+  private readonly databasePath: string | undefined;
+  private closed = false;
 
   constructor(private readonly filePath?: string) {
-    if (this.filePath) this.load();
+    if (!filePath) return;
+    this.databasePath = filePath.endsWith(".json") ? filePath.replace(/\.json$/, ".sqlite") : filePath;
+    const legacyPath = filePath.endsWith(".json") ? filePath : join(dirname(filePath), "workspaces.json");
+    mkdirSync(dirname(this.databasePath), { recursive: true, mode: 0o700 });
+    this.database = openSqliteDatabase(this.databasePath);
+    this.initializeDatabase();
+    const hasStoredWorkspaces = Boolean(this.database.prepare("SELECT 1 FROM workspaces LIMIT 1").get());
+    if (hasStoredWorkspaces) this.loadFromDatabase();
+    else if (existsSync(legacyPath)) {
+      this.loadLegacy(legacyPath);
+      this.migrateLegacyToDatabase();
+    }
   }
 
   createWorkspace(input: CreateWorkspaceInput): WorkspaceView {
@@ -85,7 +124,13 @@ export class InMemoryWorkspaceRepository {
     };
     const stored: StoredWorkspace = { view: emptyView(workspace), events: [] };
     this.workspaces.set(workspace.id, stored);
-    this.appendEvent(workspace.id, "workspace.created", { workspace });
+    try {
+      this.saveSnapshot(stored, 0);
+      this.appendEvent(workspace.id, "workspace.created", { workspace });
+    } catch (error) {
+      this.workspaces.delete(workspace.id);
+      throw error;
+    }
     return this.getView(workspace.id);
   }
 
@@ -128,10 +173,19 @@ export class InMemoryWorkspaceRepository {
     };
     const nextView = structuredClone(stored.view);
     this.project(nextView, { ...event, payload: structuredClone(event.payload) });
-    const nextEvents = [...stored.events, event];
-    this.persist(nextView, nextEvents);
+    if (this.database) {
+      this.database.exec("BEGIN");
+      try {
+        this.insertEvent(event);
+        if (event.sequence % SNAPSHOT_EVERY === 0) this.saveSnapshot({ view: nextView, events: stored.events }, event.sequence);
+        this.database.exec("COMMIT");
+      } catch (error) {
+        this.database.exec("ROLLBACK");
+        throw error;
+      }
+    }
     stored.view = nextView;
-    stored.events = nextEvents;
+    stored.events.push(event);
     for (const listener of this.listeners) listener(structuredClone(event));
     return event;
   }
@@ -147,14 +201,13 @@ export class InMemoryWorkspaceRepository {
     return stored;
   }
 
-  private load(): void {
-    if (!this.filePath || !existsSync(this.filePath)) return;
-    const parsed = JSON.parse(readFileSync(this.filePath, "utf8")) as {
+  private loadLegacy(path: string): void {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as {
       version?: unknown;
       workspaces?: unknown;
     };
     if (parsed.version !== 1 || !Array.isArray(parsed.workspaces)) {
-      throw new Error(`Invalid workspace store: ${this.filePath}`);
+      throw new Error(`Invalid workspace store: ${path}`);
     }
     for (const item of parsed.workspaces) {
       if (typeof item !== "object" || item === null) throw new Error("Invalid workspace store entry");
@@ -167,16 +220,107 @@ export class InMemoryWorkspaceRepository {
     }
   }
 
-  private persist(overrideView?: WorkspaceView, overrideEvents?: WorkspaceEvent[]): void {
-    if (!this.filePath) return;
-    mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 });
-    const workspaces = [...this.workspaces.entries()].map(([id, stored]) => ({
-      view: id === overrideView?.workspace.id ? overrideView : stored.view,
-      events: id === overrideView?.workspace.id && overrideEvents ? overrideEvents : stored.events,
-    }));
-    const temporary = `${this.filePath}.tmp-${process.pid}`;
-    writeFileSync(temporary, JSON.stringify({ version: 1, workspaces }, null, 2), { mode: 0o600 });
-    renameSync(temporary, this.filePath);
+  private initializeDatabase(): void {
+    const database = this.database!;
+    database.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS workspaces (
+        id TEXT PRIMARY KEY,
+        snapshot_json TEXT NOT NULL,
+        snapshot_sequence INTEGER NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS events (
+        workspace_id TEXT NOT NULL,
+        sequence INTEGER NOT NULL,
+        event_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, sequence),
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+      );
+    `);
+    chmodSync(this.databasePath!, 0o600);
+  }
+
+  private loadFromDatabase(): void {
+    const database = this.database!;
+    const workspaces = database.prepare("SELECT id, snapshot_json, snapshot_sequence FROM workspaces").all() as WorkspaceRow[];
+    const eventsByWorkspace = new Map<string, WorkspaceEvent[]>();
+    const eventRows = database.prepare("SELECT workspace_id, event_json FROM events ORDER BY workspace_id, sequence").all() as Array<EventRow & { workspace_id: string }>;
+    for (const row of eventRows) {
+      const event = JSON.parse(row.event_json) as WorkspaceEvent;
+      const events = eventsByWorkspace.get(row.workspace_id) ?? [];
+      events.push(event);
+      eventsByWorkspace.set(row.workspace_id, events);
+    }
+    for (const row of workspaces) {
+      const view = JSON.parse(row.snapshot_json) as WorkspaceView;
+      migrateCanvasNodes(view);
+      const events = eventsByWorkspace.get(row.id) ?? [];
+      for (const event of events) {
+        if (event.sequence > row.snapshot_sequence) this.project(view, event);
+      }
+      this.workspaces.set(row.id, { view, events });
+    }
+  }
+
+  private migrateLegacyToDatabase(): void {
+    const database = this.database!;
+    database.exec("BEGIN");
+    try {
+      for (const stored of this.workspaces.values()) {
+        this.saveSnapshot(stored, Math.max(stored.view.lastEventSequence, stored.events.length));
+        for (const event of stored.events) this.insertEvent(event);
+      }
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private saveSnapshot(stored: StoredWorkspace, sequence: number): void {
+    if (!this.database) return;
+    this.database.prepare(`
+      INSERT INTO workspaces (id, snapshot_json, snapshot_sequence, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        snapshot_json = excluded.snapshot_json,
+        snapshot_sequence = excluded.snapshot_sequence,
+        updated_at = excluded.updated_at
+    `).run(
+      stored.view.workspace.id,
+      JSON.stringify(stored.view),
+      sequence,
+      stored.view.workspace.updatedAt,
+    );
+  }
+
+  private insertEvent(event: WorkspaceEvent): void {
+    if (!this.database) return;
+    this.database.prepare(`
+      INSERT INTO events (workspace_id, sequence, event_json, created_at)
+      VALUES (?, ?, ?, ?)
+    `).run(event.workspaceId, event.sequence, JSON.stringify(event), event.timestamp);
+  }
+
+  /** Flush a compact snapshot and close the SQLite handle. */
+  close(): void {
+    if (!this.database || this.closed) return;
+    this.database.exec("BEGIN");
+    try {
+      for (const stored of this.workspaces.values()) this.saveSnapshot(stored, stored.view.lastEventSequence);
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      this.database.close();
+      this.closed = true;
+      throw error;
+    }
+    this.database.close();
+    this.closed = true;
   }
 
   private project(view: WorkspaceView, event: WorkspaceEvent): void {
@@ -328,7 +472,8 @@ export class InMemoryWorkspaceRepository {
       case "human_input.requested":
         view.humanInputs.push(payload.request as WorkspaceView["humanInputs"][number]);
         break;
-      case "human_input.answered": {
+      case "human_input.answered":
+      case "human_input.expired": {
         const request = payload.request as WorkspaceView["humanInputs"][number];
         const index = view.humanInputs.findIndex((candidate) => candidate.id === request.id);
         if (index >= 0) view.humanInputs[index] = request;
@@ -361,6 +506,14 @@ export class InMemoryWorkspaceRepository {
     view.workspace.updatedAt = now;
     view.lastEventSequence = event.sequence;
   }
+}
+
+function openSqliteDatabase(path: string): SqliteDatabaseLike {
+  const require = createRequire(import.meta.url);
+  const { DatabaseSync } = require("node:sqlite") as {
+    DatabaseSync: new (path: string, options?: { timeout?: number }) => SqliteDatabaseLike;
+  };
+  return new DatabaseSync(path, { timeout: 5_000 });
 }
 
 /**

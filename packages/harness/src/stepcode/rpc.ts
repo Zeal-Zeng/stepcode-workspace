@@ -42,6 +42,8 @@ export interface RpcStepCodeAdapterOptions {
   startupTimeoutMs?: number;
   shutdownTimeoutMs?: number;
   eventHistorySize?: number;
+  /** Dialog requests without an engine timeout are rejected after this delay. */
+  extensionUiTimeoutMs?: number;
   spawn?: RpcSpawn;
   now?: () => Date;
 }
@@ -52,6 +54,13 @@ interface PendingRequest {
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }
+
+interface PendingExtensionUi {
+  method: string;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const EXTENSION_UI_DIALOGS = new Set(["confirm", "select", "input", "editor"]);
 
 export function buildRpcArgs(options: StartSessionOptions): string[] {
   const args = ["--mode", "rpc", "--include-live-events", "--cwd", options.cwd];
@@ -75,6 +84,7 @@ export class RpcStepCodeSession implements StepCodeSessionHandle {
   private readonly listeners = new Set<(event: StepCodeEvent) => void>();
   private readonly history: StepCodeEvent[] = [];
   private readonly pending = new Map<string, PendingRequest>();
+  private readonly pendingExtensionUi = new Map<string, PendingExtensionUi>();
   private readonly decoder: JsonlDecoder;
   private requestCounter = 0;
   private closing = false;
@@ -86,7 +96,7 @@ export class RpcStepCodeSession implements StepCodeSessionHandle {
   constructor(
     readonly id: string,
     private readonly child: RpcChildProcess,
-    private readonly config: Required<Pick<RpcStepCodeAdapterOptions, "commandTimeoutMs" | "shutdownTimeoutMs" | "eventHistorySize">> & { now: () => Date },
+    private readonly config: Required<Pick<RpcStepCodeAdapterOptions, "commandTimeoutMs" | "shutdownTimeoutMs" | "eventHistorySize" | "extensionUiTimeoutMs">> & { now: () => Date },
   ) {
     this.decoder = new JsonlDecoder((record) => this.handleRecord(record));
     this.child.stdout.on("data", (chunk: string | Uint8Array) => {
@@ -128,6 +138,10 @@ export class RpcStepCodeSession implements StepCodeSessionHandle {
 
   async send(command: StepCodeCommand): Promise<void> {
     if (this.closing || this.closed) throw new StepCodeRpcError("closed", "RPC session is closed");
+    if (command.type === "extension_ui_response") {
+      this.sendExtensionUiResponse(command);
+      return;
+    }
     const id = command.id ?? `rpc-${++this.requestCounter}`;
     if (typeof id !== "string" || id.length === 0) throw new StepCodeRpcError("protocol", "Command id must be a non-empty string");
     if (this.pending.has(id)) throw new StepCodeRpcError("protocol", `Duplicate pending request id: ${id}`, id);
@@ -195,6 +209,7 @@ export class RpcStepCodeSession implements StepCodeSessionHandle {
       return;
     }
     const frame = record as Record<string, unknown>;
+    if (frame.type === "extension_ui_request") this.handleExtensionUiRequest(frame);
     if (frame.type === "response") {
       const id = frame.id;
       if (typeof id !== "string" || !this.pending.has(id)) {
@@ -218,6 +233,57 @@ export class RpcStepCodeSession implements StepCodeSessionHandle {
         ? { ...payload as Record<string, unknown>, ...rest }
         : { ...rest, data: payload },
     });
+  }
+
+  private handleExtensionUiRequest(frame: Record<string, unknown>): void {
+    const id = frame.id;
+    const method = frame.method;
+    if (typeof id !== "string" || !id || typeof method !== "string") {
+      this.failProtocol(new StepCodeRpcError("protocol", "Extension UI request requires string id and method fields"));
+      return;
+    }
+    if (!EXTENSION_UI_DIALOGS.has(method) || this.pendingExtensionUi.has(id)) return;
+    const timeoutMs = typeof frame.timeout === "number" && Number.isFinite(frame.timeout)
+      ? Math.max(0, frame.timeout)
+      : this.config.extensionUiTimeoutMs;
+    const timer = setTimeout(() => this.expireExtensionUi(id), timeoutMs);
+    this.pendingExtensionUi.set(id, { method, timer });
+  }
+
+  private sendExtensionUiResponse(command: StepCodeCommand): void {
+    const id = command.id;
+    if (typeof id !== "string" || !id) throw new StepCodeRpcError("protocol", "Extension UI response requires a non-empty id");
+    const pending = this.pendingExtensionUi.get(id);
+    // Late answers are harmless after the engine or host timeout has settled the dialog.
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.pendingExtensionUi.delete(id);
+    this.writeExtensionUiResponse(command);
+  }
+
+  private expireExtensionUi(id: string): void {
+    const pending = this.pendingExtensionUi.get(id);
+    if (!pending) return;
+    this.pendingExtensionUi.delete(id);
+    try {
+      this.writeExtensionUiResponse({ type: "extension_ui_response", id, cancelled: true });
+    } catch (error) {
+      this.failProtocol(error instanceof Error ? error : new Error(String(error)));
+      return;
+    }
+    this.emit({ type: "extension_ui_timeout", payload: { id, method: pending.method } });
+  }
+
+  private writeExtensionUiResponse(command: StepCodeCommand): void {
+    const line = serializeRpcCommand(command);
+    this.child.stdin.write(line, (error?: Error | null) => {
+      if (error) this.failProtocol(new StepCodeRpcError("process_exit", `stdin write failed: ${error.message}`));
+    });
+  }
+
+  private clearExtensionUi(): void {
+    for (const pending of this.pendingExtensionUi.values()) clearTimeout(pending.timer);
+    this.pendingExtensionUi.clear();
   }
 
   private emit(event: StepCodeEvent): void {
@@ -257,6 +323,7 @@ export class RpcStepCodeSession implements StepCodeSessionHandle {
 
   private failAll(error: Error): void {
     for (const id of [...this.pending.keys()]) this.rejectPending(id, error);
+    this.clearExtensionUi();
   }
 
   private terminate(): Promise<void> {
@@ -300,6 +367,7 @@ export class RpcStepCodeSession implements StepCodeSessionHandle {
 
   private finishClose(): void {
     this.closed = true;
+    this.clearExtensionUi();
     this.listeners.clear();
   }
 }
@@ -316,6 +384,7 @@ export class RpcStepCodeAdapter implements StepCodeTransport {
       startupTimeoutMs: options.startupTimeoutMs ?? 10_000,
       shutdownTimeoutMs: options.shutdownTimeoutMs ?? 2_000,
       eventHistorySize: options.eventHistorySize ?? 1_000,
+      extensionUiTimeoutMs: options.extensionUiTimeoutMs ?? 300_000,
       now: options.now ?? (() => new Date()),
       executable: options.executable ?? "step",
     };
@@ -347,7 +416,7 @@ export class RpcStepCodeAdapter implements StepCodeTransport {
       child.kill("SIGKILL");
       throw error;
     }
-    return new RpcStepCodeSession(`rpc-session-${++this.requestCounter}`, child, this.config as Required<Pick<RpcStepCodeAdapterOptions, "commandTimeoutMs" | "shutdownTimeoutMs" | "eventHistorySize">> & { now: () => Date });
+    return new RpcStepCodeSession(`rpc-session-${++this.requestCounter}`, child, this.config as Required<Pick<RpcStepCodeAdapterOptions, "commandTimeoutMs" | "shutdownTimeoutMs" | "eventHistorySize" | "extensionUiTimeoutMs">> & { now: () => Date });
   }
 
   async healthCheck(): Promise<{ ok: boolean; version?: string; message?: string }> {

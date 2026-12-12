@@ -1,9 +1,20 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import type { CanvasMessage, CanvasNode, CanvasNodeOrigin, Id, ModelRef, WorkspaceView } from "@step-workspace/contracts";
+import type {
+  CanvasMessage,
+  CanvasNode,
+  CanvasNodeOrigin,
+  HumanInputAnswerInput,
+  HumanInputOption,
+  HumanInputRequest,
+  Id,
+  ModelRef,
+  WorkspaceView,
+} from "@step-workspace/contracts";
 import type {
   HarnessEvent,
+  HarnessInput,
   HarnessRegistry,
   HarnessSessionHandle,
 } from "@step-workspace/harness";
@@ -14,6 +25,7 @@ import type { InMemoryWorkspaceRepository } from "./repository.ts";
 export interface SimpleSessionRuntimeOptions {
   /** Max time without a harness event; 0 disables the idle timeout. */
   runTimeoutMs?: number;
+  approvalTimeoutMs?: number;
   maxChildrenPerNode?: number;
   maxNodesPerWorkspace?: number;
 }
@@ -39,11 +51,24 @@ interface AgentSessionResult {
   childSessions: Array<{ prompt: string }>;
 }
 
+interface ApprovalRoute {
+  workspaceId: Id;
+  nodeId: Id;
+  humanInputId: Id;
+  harnessRequestId: Id;
+  method: "confirm" | "select" | "input" | "editor";
+  session: HarnessSessionHandle;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+type ApprovalRequestedEvent = Extract<HarnessEvent, { type: "approval_requested" }>;
+
 const MAX_TITLE_LENGTH = 80;
 
 export class SimpleSessionRuntime {
   private readonly sessions = new Map<Id, HarnessSessionHandle>();
   private readonly runningNodes = new Set<Id>();
+  private readonly approvals = new Map<Id, ApprovalRoute>();
 
   constructor(
     private readonly repository: InMemoryWorkspaceRepository,
@@ -56,12 +81,19 @@ export class SimpleSessionRuntime {
   /** A restart drops every in-memory engine session; persisted `running` nodes can never settle on their own. */
   private recoverInterrupted(): void {
     for (const workspace of this.repository.listWorkspaces()) {
-      for (const node of this.repository.getView(workspace.id).canvasNodes) {
+      const view = this.repository.getView(workspace.id);
+      for (const node of view.canvasNodes) {
         if (node.status !== "starting" && node.status !== "running") continue;
         this.updateNode(workspace.id, node.id, {
           status: "stopped",
           error: "Interrupted by a server restart; send a message to continue",
         }, "canvas.node_stopped");
+      }
+      for (const request of view.humanInputs) {
+        if (request.kind !== "tool_approval" || request.status !== "pending") continue;
+        this.repository.appendEvent(workspace.id, "human_input.expired", {
+          request: { ...request, status: "expired", answeredAt: new Date().toISOString() },
+        }, { sessionId: request.blockingScope[0] ?? null });
       }
     }
   }
@@ -255,6 +287,7 @@ export class SimpleSessionRuntime {
       }, "canvas.node_failed");
       throw error;
     } finally {
+      this.cancelApprovalsForNode(workspaceId, nodeId);
       this.runningNodes.delete(nodeId);
     }
   }
@@ -320,6 +353,7 @@ export class SimpleSessionRuntime {
     const view = this.repository.getView(workspaceId);
     const node = view.canvasNodes.find((candidate) => candidate.id === nodeId);
     if (!node) throw notFound("Session node not found");
+    this.cancelApprovalsForNode(workspaceId, nodeId);
     const session = this.sessions.get(nodeId);
     if (session) {
       this.sessions.delete(nodeId);
@@ -397,6 +431,7 @@ export class SimpleSessionRuntime {
         error: error instanceof Error ? error.message : String(error),
       }, "canvas.node_failed");
     } finally {
+      this.cancelApprovalsForNode(node.workspaceId, node.id);
       this.runningNodes.delete(node.id);
     }
   }
@@ -493,6 +528,13 @@ export class SimpleSessionRuntime {
         if (messageId) this.updateMessage(workspaceId, nodeId, messageId, { content, ...details });
         else this.appendMessage(workspaceId, nodeId, this.message("tool", content, undefined, details));
       }
+      if (event.type === "approval_requested") {
+        this.requestApproval(workspaceId, nodeId, session, event);
+      }
+      if (event.type === "approval_expired") {
+        const route = this.findApprovalByHarnessRequestId(event.requestId, session);
+        if (route) void this.finishApproval(route, { cancelled: true }, "expired").catch(() => undefined);
+      }
       if (event.type === "settled") {
         clearTimeout(timer);
         unsubscribe();
@@ -512,6 +554,132 @@ export class SimpleSessionRuntime {
       reject(error);
     });
     return promise;
+  }
+
+  async answerApproval(workspaceId: Id, requestId: Id, input: HumanInputAnswerInput): Promise<WorkspaceView> {
+    const route = this.approvals.get(requestId);
+    if (!route || route.workspaceId !== workspaceId) throw conflict("Approval request is not active");
+    await this.finishApproval(route, input, "answered");
+    return this.repository.getView(workspaceId);
+  }
+
+  private requestApproval(
+    workspaceId: Id,
+    nodeId: Id,
+    session: HarnessSessionHandle,
+    event: ApprovalRequestedEvent,
+  ): void {
+    if (this.findApprovalByHarnessRequestId(event.requestId, session)) return;
+    const timeoutMs = event.timeoutMs ?? this.options.approvalTimeoutMs ?? 300_000;
+    const humanInputId = createId("hir");
+    const now = new Date().toISOString();
+    const request: HumanInputRequest = {
+      id: humanInputId,
+      workspaceId,
+      kind: "tool_approval",
+      question: event.title?.trim() || approvalQuestion(event.method),
+      context: approvalContext(event),
+      options: approvalOptions(event),
+      recommendation: null,
+      impact: "阻塞当前会话，超时或断开连接将自动拒绝",
+      blockingScope: [nodeId],
+      defaultBehavior: "pause_affected",
+      status: "pending",
+      requestedBy: "stepcode",
+      answeredBy: null,
+      answer: null,
+      decisionId: null,
+      metadata: {
+        nodeId,
+        harnessRequestId: event.requestId,
+        method: event.method,
+        details: event.details,
+        ...(event.prefill !== undefined ? { prefill: event.prefill } : {}),
+        ...(event.placeholder !== undefined ? { placeholder: event.placeholder } : {}),
+      },
+      createdAt: now,
+      deadlineAt: new Date(Date.now() + timeoutMs).toISOString(),
+      answeredAt: null,
+    };
+    try {
+      this.repository.appendEvent(workspaceId, "human_input.requested", { request }, { sessionId: nodeId });
+    } catch (error) {
+      void session.send({ type: "approval_response", requestId: event.requestId, cancelled: true }).catch(() => undefined);
+      throw error;
+    }
+    const timer = setTimeout(() => {
+      const active = this.approvals.get(humanInputId);
+      if (active) void this.finishApproval(active, { cancelled: true }, "expired").catch(() => undefined);
+    }, timeoutMs);
+    this.approvals.set(humanInputId, {
+      workspaceId,
+      nodeId,
+      humanInputId,
+      harnessRequestId: event.requestId,
+      method: event.method,
+      session,
+      timer,
+    });
+  }
+
+  private async finishApproval(
+    route: ApprovalRoute,
+    input: HumanInputAnswerInput,
+    status: "answered" | "expired",
+  ): Promise<void> {
+    if (this.approvals.get(route.humanInputId) !== route) return;
+    const view = this.repository.getView(route.workspaceId);
+    const request = view.humanInputs.find((candidate) => candidate.id === route.humanInputId);
+    if (!request || request.status !== "pending") return;
+    if (status === "answered" && route.method === "select" && input.optionId
+      && !request.options.some((option) => option.id === input.optionId)) {
+      throw invalidInput("Unknown approval option");
+    }
+    const response = approvalResponse(route.harnessRequestId, route.method, input);
+    clearTimeout(route.timer);
+    this.approvals.delete(route.humanInputId);
+    if (status === "answered") {
+      try {
+        await route.session.send(response);
+      } catch (error) {
+        const canceled: HumanInputRequest = {
+          ...request,
+          status: "canceled",
+          answeredBy: "user",
+          answer: { ...input },
+          answeredAt: new Date().toISOString(),
+        };
+        this.repository.appendEvent(route.workspaceId, "human_input.answered", { request: canceled }, { sessionId: route.nodeId });
+        throw conflict(`Could not answer approval: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    } else {
+      await route.session.send(response).catch(() => undefined);
+    }
+
+    const answered: HumanInputRequest = {
+      ...request,
+      status: status === "expired" ? "expired" : input.cancelled ? "canceled" : "answered",
+      answeredBy: status === "expired" ? null : "user",
+      answer: status === "expired" ? null : { ...input },
+      answeredAt: new Date().toISOString(),
+    };
+    this.repository.appendEvent(
+      route.workspaceId,
+      status === "expired" ? "human_input.expired" : "human_input.answered",
+      { request: answered },
+      { sessionId: route.nodeId },
+    );
+  }
+
+  private findApprovalByHarnessRequestId(requestId: Id, session: HarnessSessionHandle): ApprovalRoute | undefined {
+    return [...this.approvals.values()].find((route) => route.harnessRequestId === requestId && route.session === session);
+  }
+
+  private cancelApprovalsForNode(workspaceId: Id, nodeId: Id): void {
+    for (const route of [...this.approvals.values()]) {
+      if (route.workspaceId !== workspaceId || route.nodeId !== nodeId) continue;
+      void this.finishApproval(route, { cancelled: true }, "answered").catch(() => undefined);
+    }
   }
 
   private spawnChildren(workspaceId: Id, parentNodeId: Id, children: AgentSessionResult["childSessions"]): void {
@@ -604,6 +772,60 @@ export class SimpleSessionRuntime {
     this.repository.appendEvent(workspaceId, eventType, { node });
     return node;
   }
+}
+
+function approvalQuestion(method: ApprovalRequestedEvent["method"]): string {
+  switch (method) {
+    case "confirm": return "StepCode 请求确认";
+    case "select": return "StepCode 请求选择";
+    case "input": return "StepCode 请求输入";
+    case "editor": return "StepCode 请求编辑内容";
+  }
+}
+
+function approvalContext(event: ApprovalRequestedEvent): string {
+  const parts: string[] = [];
+  if (event.message) parts.push(event.message);
+  if (event.placeholder) parts.push(`输入提示：${event.placeholder}`);
+  if (event.prefill) parts.push(`预填内容：\n${event.prefill}`);
+  if (Object.keys(event.details).length > 0) parts.push(`请求详情：\n${JSON.stringify(event.details, null, 2)}`);
+  return parts.join("\n\n") || "Agent 请求用户处理一个交互式确认。";
+}
+
+function approvalOptions(event: ApprovalRequestedEvent): HumanInputOption[] {
+  if (event.method === "confirm") {
+    return [
+      { id: "allow", title: "允许一次", description: "仅允许本次操作", recommended: false },
+      { id: "deny", title: "拒绝", description: "不执行该操作", recommended: true },
+    ];
+  }
+  if (event.method === "select") {
+    return (event.options ?? []).map((option) => ({
+      id: option,
+      title: option,
+      description: "",
+      recommended: false,
+    }));
+  }
+  return [];
+}
+
+function approvalResponse(
+  requestId: Id,
+  method: ApprovalRequestedEvent["method"],
+  input: HumanInputAnswerInput,
+): HarnessInput {
+  if (input.cancelled) return { type: "approval_response", requestId, cancelled: true };
+  if (method === "confirm") {
+    if (input.confirmed === undefined) throw invalidInput("A confirmation answer is required");
+    return { type: "approval_response", requestId, confirmed: input.confirmed };
+  }
+  if (method === "select") {
+    if (!input.optionId) throw invalidInput("A selection answer is required");
+    return { type: "approval_response", requestId, value: input.optionId };
+  }
+  if (input.text === undefined) throw invalidInput("A text answer is required");
+  return { type: "approval_response", requestId, value: input.text };
 }
 
 function normalizeTitle(value: string): string {

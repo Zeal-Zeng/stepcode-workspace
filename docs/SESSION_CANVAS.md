@@ -72,7 +72,11 @@ Host 校验数量限制后自动创建子节点并执行。
 
 每个节点保存完整对话历史，包括 user、assistant 和 tool 消息。节点完成后 Session 保持活跃，用户可以在 Inspector 中继续发送消息，沿原会话上下文继续交流。
 
-Workspace、节点和事件持久化到 `~/.step-workspace/workspaces.json`，后端重启后自动恢复。引擎侧会话不跨重启保活：每次运行（含追问）都基于节点历史新建会话，`harnessSessionId` 只记录最近一次的引擎会话 ID。追问沿用节点自身的引擎，子会话继承父节点的引擎。
+Workspace、节点和事件持久化到 `~/.step-workspace/workspaces.sqlite`（SQLite WAL），后端重启后自动恢复。事件按条追加，每 100 个事件写一次紧凑快照；首次启动会把旧的 `workspaces.json` 自动迁移到 SQLite，并保留原 JSON 作为备份。引擎侧会话不跨重启保活：每次运行（含追问）都基于节点历史新建会话，`harnessSessionId` 只记录最近一次的引擎会话 ID。追问沿用节点自身的引擎，子会话继承父节点的引擎。
+
+### StepCode 审批
+
+StepCode 的 `confirm`、`select`、`input`、`editor` 对话框会转换为 Workspace 的 `tool_approval` 人工输入，并在 Web 与 Desktop 内嵌工作台中显示审批卡片。用户明确允许、拒绝、选择或提交文本后，Host 通过 `extension_ui_response` 应答引擎；超时、取消或停止会话默认拒绝。超时时间由 `WORKSPACE_APPROVAL_TIMEOUT_MS` 控制，默认 5 分钟。OpenCode 模式仍使用 OpenCode 原生权限确认。
 
 ## 6. 导入外部会话
 

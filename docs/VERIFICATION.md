@@ -21,13 +21,13 @@ corepack pnpm check
 结果：**通过**。
 
 - 类型检查：`contracts`、`harness`、`opencode-plugin`、`server`、`web` 全部通过。
-- 测试：122 个全部通过。
-  - Web：27
-  - Harness：36
+- 测试：134 个全部通过。
+  - Web：30
+  - Harness：39
   - OpenCode Plugin：11
-  - Server：48
+  - Server：54
 - 构建：
-  - Web：`dist/assets/index-Bn0otfne.js`，512.61 kB
+  - Web：`dist/assets/index-B9gsXLQi.js`，515.23 kB
   - Desktop GUI：`packages/opencode-plugin/dist/gui-experimental.cjs`，109.17 kB
   - Server / Contracts / Harness：TypeScript 构建通过
 
@@ -36,6 +36,7 @@ corepack pnpm check
 - Web 主 chunk 超过 500 kB。
 - React Compiler 的模块级 `use no memo` 指令提示。
 - Zod 源码中的 Rollup 注释位置提示。
+- Node.js 22 的 `node:sqlite` 实验性提示。
 
 ## 2. 真实 OpenCode RPC
 
@@ -136,3 +137,25 @@ corepack pnpm exec tsx .tmp/verify-bff-ws.ts
 - `README.md`、`docs/PRD.md`、`docs/SESSION_CANVAS.md`、`docs/IMPLEMENTATION_PLAN.md`：插件模式与 Desktop 使用说明。
 
 全局配置 `~/.config/opencode/opencode.json` 已追加本地插件，保留原有 `opencode-courier` 与其他配置；`workspaceUrl` 指向 `http://127.0.0.1:8788`。
+
+## 8. StepCode 审批与持久化修复
+
+针对“扩展 UI 审批无应答导致会话卡住”和“逐事件全量重写 JSON 导致写入放大”两个问题，完成以下修复：
+
+- `packages/harness/src/stepcode/rpc.ts`：为 `confirm`、`select`、`input`、`editor` 维护待应答对话框；`extension_ui_response` 立即写回 stdin，不等待普通命令 response；未应答对话框超时后发送 `cancelled: true`；`notify` 等 fire-and-forget 方法不创建超时。
+- `packages/harness/src/stepcode/harness.ts`：把扩展 UI 请求映射为统一 `approval_requested` / `approval_expired` 事件，并保留命令详情、选项、预填内容和超时时间。
+- `apps/server/src/simple-session-runtime.ts`：审批请求持久化为 `tool_approval` 人工输入；允许、拒绝、取消和超时都会应答引擎；重启时遗留的待审批请求标记为过期。
+- `apps/server/src/app.ts`：新增 `POST /api/workspaces/:id/approvals/:requestId/answer`，与原有规划人工输入接口分离。
+- `apps/web/src/features/approvals/ApprovalPanel.tsx`：Web 与 Desktop 内嵌工作台共用审批卡片，展示命令详情、截止时间、选择项和文本输入；默认操作是明确拒绝或超时拒绝。
+- `apps/server/src/repository.ts`：独立 Host 存储切换为 SQLite WAL；事件按条追加，每 100 个事件写一次快照；关闭时刷新最终快照；旧 `workspaces.json` 自动迁移且原文件不再被改写。
+
+回归覆盖：
+
+- RPC 对话框应答、fire-and-forget 忽略和超时取消。
+- Harness 审批事件映射与 `extension_ui_response` 字段。
+- 审批允许、超时拒绝、API 重复应答冲突、Session 间重复请求 ID 隔离和状态持久化。
+- 工具审批不能通过旧的人工输入接口误答。
+- SQLite 重启恢复、旧 JSON 迁移、空数据库未完成迁移的恢复以及迁移后原 JSON 保持不变。
+- Web 审批卡片与审批 API 客户端。
+
+再次执行 `corepack pnpm check`，类型检查、134 个测试和全部构建通过。本轮未重启现有 `8788` 服务，也未停止或修改旧 `8787` 服务；真实窗口联调可在用户重启服务后执行。

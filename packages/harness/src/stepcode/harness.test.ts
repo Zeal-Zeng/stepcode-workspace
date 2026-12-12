@@ -70,6 +70,30 @@ describe("normalizeStepCodeEvent", () => {
     });
   });
 
+  it("maps extension UI dialogs and ignores fire-and-forget notifications", () => {
+    expect(normalizeStepCodeEvent({
+      type: "extension_ui_request",
+      payload: {
+        id: "ui-1", method: "confirm", title: "Allow command?", message: "git reset --hard",
+        command: "git reset --hard origin/main", timeout: 5000,
+      },
+    })).toEqual({
+      type: "approval_requested",
+      requestId: "ui-1",
+      method: "confirm",
+      title: "Allow command?",
+      message: "git reset --hard",
+      timeoutMs: 5000,
+      details: { command: "git reset --hard origin/main" },
+    });
+    expect(normalizeStepCodeEvent({
+      type: "extension_ui_request", payload: { id: "ui-2", method: "notify", message: "hello" },
+    })).toBeNull();
+    expect(normalizeStepCodeEvent({
+      type: "extension_ui_timeout", payload: { id: "ui-1", method: "confirm" },
+    })).toEqual({ type: "approval_expired", requestId: "ui-1" });
+  });
+
   it("maps settle and failure, ignoring unrelated events", () => {
     expect(normalizeStepCodeEvent({ type: "agent_settled", payload: {} })).toEqual({ type: "settled" });
     expect(normalizeStepCodeEvent({ type: "session_failed", payload: { message: "boom" } }))
@@ -96,11 +120,13 @@ describe("StepCodeHarnessAdapter", () => {
     await handle.send({ type: "prompt", text: "do it" });
     await handle.send({ type: "abort" });
     await handle.send({ type: "set_model", provider: "step", modelId: "step-3.7-flash" });
+    await handle.send({ type: "approval_response", requestId: "ui-1", confirmed: true });
 
     expect(session.commands).toEqual([
       { type: "prompt", message: "do it" },
       { type: "abort" },
       { type: "set_model", provider: "step", modelId: "step-3.7-flash" },
+      { type: "extension_ui_response", id: "ui-1", confirmed: true },
     ]);
     expect(received).toEqual([
       { type: "assistant_message", text: "done" },

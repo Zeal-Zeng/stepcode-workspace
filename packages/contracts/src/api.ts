@@ -35,6 +35,7 @@ export interface HumanInputAnswerInput {
   optionId?: string;
   text?: string;
   confirmed?: boolean;
+  cancelled?: boolean;
 }
 
 export interface ApiError {

@@ -120,15 +120,17 @@ OpenCode hot-reloads the plugin after the configuration is saved. GUI bundle cha
 
 Plugin mode uses native OpenCode permission confirmation. The BFF holds service discovery and Basic Auth information; browsers access only the local BFF. Workspace plugin state is stored in OpenCode Plugin Storage, and native Session history is read through `client.message.list({ sessionID })`.
 
+In standalone Host mode, StepCode `confirm`, `select`, `input`, and `editor` dialogs appear as approval cards in both Web and the embedded Desktop workspace. An answer is sent back to the engine only after an explicit user action. Timeout, cancellation, or stopping the session denies the request by default; high-risk operations are never allowed automatically. `WORKSPACE_APPROVAL_TIMEOUT_MS` controls the timeout and defaults to 5 minutes. OpenCode permission confirmation remains native.
+
 Session titles: click the ✎ button next to the title in the Inspector, or double-click the title, to rename it manually. Enter saves and Esc cancels. After the first turn of a new session completes, the `title` returned by the Agent replaces the default prompt-derived title. Manual renames take precedence, and imported sessions keep their source titles.
 
 In standalone Host mode, Workspaces, session nodes, and events are persisted to:
 
 ```text
-~/.step-workspace/workspaces.json
+~/.step-workspace/workspaces.sqlite
 ```
 
-They are restored after a backend restart. StepCode subprocesses themselves do not survive restarts; continuing a conversation after recovery creates a new session from the node history. OpenCode plugin mode uses OpenCode Plugin Storage instead, and native Sessions are persisted by OpenCode.
+The store uses SQLite WAL: each event appends one record, and a compact snapshot is written every 100 events instead of rewriting the full JSON document per event. On first launch, an existing `workspaces.json` is migrated automatically and retained as a backup. State is restored after a backend restart. StepCode subprocesses themselves do not survive restarts; continuing a conversation after recovery creates a new session from the node history. OpenCode plugin mode uses OpenCode Plugin Storage instead, and native Sessions are persisted by OpenCode.
 
 Common commands:
 
@@ -191,7 +193,9 @@ A runnable MVP is implemented:
 - `packages/harness`: execution-engine adapter layer. StepCode uses RPC/JSONL; OpenCode uses HTTP + SSE; upper layers consume normalized events.
 - `packages/opencode-plugin`: OpenCode V2 Server/GUI/RPC plugin, Workspace Storage, session-tree runtime, Desktop sidebar, and embedded view.
 - `apps/server`: Fastify REST/WebSocket BFF, Workspace repository, session-tree runtime, parent-child Session handoff, and automatic Agent-derived sessions.
-- `apps/web`: React + React Flow session canvas, root/child session creation, node Inspector, and real-time event synchronization.
+- `apps/web`: React + React Flow session canvas, root/child session creation, node Inspector, tool-call details, approval cards, and real-time event synchronization.
+- StepCode approvals: `extension_ui_request/response` bridging, Web/Desktop answers, and deny-by-default timeout handling.
+- Standalone Host persistence: SQLite WAL incremental event writes, periodic snapshots, and automatic legacy JSON migration.
 - Engine selection: `WORKSPACE_HARNESS=stepcode|opencode` (defaults to `stepcode`). OpenCode also accepts `OPENCODE_SERVER_URL`, optional `OPENCODE_MODEL`, and `OPENCODE_PERMISSION_MODE=allow|deny`.
 - OpenCode plugin mode: `WORKSPACE_BACKEND=opencode`, accessing native Sessions through `step-workspace.*` RPC.
 - Automatic and manual session-tree derivation is covered by regression tests.
@@ -201,9 +205,9 @@ A runnable MVP is implemented:
 
 Current limitations:
 
-- Standalone Host mode persists Workspace metadata to local JSON; plugin mode uses OpenCode Plugin Storage.
+- Standalone Host mode uses local SQLite; plugin mode uses OpenCode Plugin Storage.
 - Native Sessions are persisted by OpenCode; the plugin does not read or write `opencode.db` directly.
 - Real Agents use local OpenCode / StepCode credentials and consume model tokens.
 - Plugin mode does not yet support importing Claude Code sessions; standalone Host mode still supports both sources.
-- SQLite/PostgreSQL persistence, full budget scheduling, and multi-user collaboration are not implemented yet.
-- The Web build has an approximately 508 kB main-chunk warning, which does not affect runtime.
+- PostgreSQL, full budget scheduling, and multi-user collaboration are not implemented yet.
+- The Web build has an approximately 515 kB main-chunk warning, which does not affect runtime.

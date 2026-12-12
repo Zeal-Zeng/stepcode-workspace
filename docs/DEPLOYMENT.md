@@ -75,6 +75,7 @@ WORKSPACE_DB_URL=sqlite://...
 WORKSPACE_ARTIFACT_ROOT=...
 WORKSPACE_STEP_BINARY=/path/to/step
 WORKSPACE_STEP_ARGS=--mode rpc --include-live-events
+WORKSPACE_APPROVAL_TIMEOUT_MS=300000
 WORKSPACE_CONTROL_TOKEN=...
 WORKSPACE_MAX_CONCURRENCY=4
 WORKSPACE_MAX_TASKS=50
@@ -401,7 +402,7 @@ cd ~/step-workspace
 kill "$(cat .tmp/server.pid)" "$(cat .tmp/web.pid)"
 ```
 
-日志位于 `.tmp/server.log` 和 `.tmp/web.log`。Workspace 数据保存在远端 `~/.step-workspace/workspaces.json`。
+日志位于 `.tmp/server.log` 和 `.tmp/web.log`。Workspace 数据保存在远端 `~/.step-workspace/workspaces.sqlite`（SQLite WAL）；首次启动会自动迁移同目录下的旧 `workspaces.json`，原文件保留作为备份。
 
 ### 12.6 StepCode 前置条件
 
@@ -416,6 +417,7 @@ kill "$(cat .tmp/server.pid)" "$(cat .tmp/web.pid)"
 ```bash
 STEPCODE_BINARY=/home/developer/.stepcode/bin/step
 WORKSPACE_RUN_TIMEOUT_MS=1800000
+WORKSPACE_APPROVAL_TIMEOUT_MS=300000
 ```
 
 `WORKSPACE_RUN_TIMEOUT_MS` 控制 StepCode 多久没有事件就中止，默认 30 分钟；设为 `0` 可关闭该超时。只要 StepCode 还在发消息或工具事件，就不会因为总时长被中止。单条工具命令仍受 StepCode 自身的命令超时限制。

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -30,6 +30,7 @@ describe("Workspace repository persistence", () => {
         },
       });
 
+      first.close();
       const second = new InMemoryWorkspaceRepository(file);
       const restored = second.getView(workspace.workspace.id);
       expect(restored.workspace.name).toBe("Persisted");
@@ -38,6 +39,68 @@ describe("Workspace repository persistence", () => {
       expect(restored.canvasNodes[0]?.harness).toBe("stepcode");
       expect(restored.canvasNodes[0]?.harnessSessionId).toBe("rpc-1");
       expect(second.getEvents(workspace.workspace.id)).toHaveLength(2);
+      second.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("migrates legacy JSON once and appends new events only to SQLite", () => {
+    const root = mkdtempSync(join(tmpdir(), "step-workspace-migrate-"));
+    const file = join(root, "workspaces.json");
+    const databaseFile = join(root, "workspaces.sqlite");
+    try {
+      const seed = new InMemoryWorkspaceRepository();
+      const workspace = seed.createWorkspace({ name: "Migrated", rootPath: "/tmp/project" });
+      seed.appendEvent(workspace.workspace.id, "workspace.state_changed", {
+        from: "draft", to: "running", reason: "legacy",
+      });
+      const legacy = JSON.stringify({
+        version: 1,
+        workspaces: [{
+          view: seed.getView(workspace.workspace.id),
+          events: seed.getEvents(workspace.workspace.id),
+        }],
+      });
+      writeFileSync(file, legacy);
+
+      const first = new InMemoryWorkspaceRepository(file);
+      expect(existsSync(databaseFile)).toBe(true);
+      expect(first.getView(workspace.workspace.id).workspace.status).toBe("running");
+      first.appendEvent(workspace.workspace.id, "workspace.state_changed", {
+        from: "running", to: "paused", reason: "user_requested",
+      });
+      expect(readFileSync(file, "utf8")).toBe(legacy);
+      first.close();
+
+      const second = new InMemoryWorkspaceRepository(file);
+      expect(second.getView(workspace.workspace.id).workspace.status).toBe("paused");
+      expect(second.getEvents(workspace.workspace.id)).toHaveLength(3);
+      second.close();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("migrates legacy JSON when an empty SQLite database already exists", () => {
+    const root = mkdtempSync(join(tmpdir(), "step-workspace-empty-db-"));
+    const file = join(root, "workspaces.json");
+    const databaseFile = join(root, "workspaces.sqlite");
+    try {
+      const empty = new InMemoryWorkspaceRepository(databaseFile);
+      empty.close();
+
+      const seed = new InMemoryWorkspaceRepository();
+      const workspace = seed.createWorkspace({ name: "Recovered migration", rootPath: "/tmp/project" });
+      writeFileSync(file, JSON.stringify({
+        version: 1,
+        workspaces: [{ view: seed.getView(workspace.workspace.id), events: seed.getEvents(workspace.workspace.id) }],
+      }));
+
+      const repository = new InMemoryWorkspaceRepository(file);
+      expect(repository.getView(workspace.workspace.id).workspace.name).toBe("Recovered migration");
+      expect(repository.getEvents(workspace.workspace.id)).toHaveLength(1);
+      repository.close();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -47,7 +110,7 @@ describe("Workspace repository persistence", () => {
     const root = mkdtempSync(join(tmpdir(), "step-workspace-legacy-"));
     const file = join(root, "workspaces.json");
     try {
-      const first = new InMemoryWorkspaceRepository(file);
+      const first = new InMemoryWorkspaceRepository();
       const workspace = first.createWorkspace({ name: "Legacy", rootPath: "/tmp/project" });
       const legacyNode = (id: string, extra: Record<string, unknown>) => ({
         id,
@@ -82,13 +145,15 @@ describe("Workspace repository persistence", () => {
         }],
       }));
 
-      const restored = new InMemoryWorkspaceRepository(file).getView(workspace.workspace.id).canvasNodes;
+      const repository = new InMemoryWorkspaceRepository(file);
+      const restored = repository.getView(workspace.workspace.id).canvasNodes;
       expect(restored).toHaveLength(2);
       expect(restored[0]?.harness).toBe("stepcode");
       expect(restored[0]?.harnessSessionId).toBe("rpc-1");
       expect(restored[0]).not.toHaveProperty("stepSessionId");
       expect(restored[1]?.harness).toBe("opencode");
       expect(restored[1]?.harnessSessionId).toBeNull();
+      repository.close();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

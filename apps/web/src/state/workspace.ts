@@ -3,6 +3,7 @@ import type {
   CanvasNode,
   CreateWorkspaceInput,
   ExternalSessionProvider,
+  HumanInputAnswerInput,
   ImportExternalSessionsInput,
   ModelInfo,
   ModelRef,
@@ -301,6 +302,15 @@ export function useWorkspace() {
     return response !== null;
   }, [mutate, upsertNode]);
 
+  const answerApproval = useCallback(async (requestId: string, answer: HumanInputAnswerInput) => {
+    const response = await mutate(
+      (id) => api.answerApproval(id, requestId, answer),
+      "回答审批失败",
+    );
+    if (response) applyView(response.workspace);
+    return response !== null;
+  }, [applyView, mutate]);
+
   const listExternalSessions = useCallback(async (provider?: ExternalSessionProvider) => {
     const id = selectedRef.current;
     if (!id) return [];
@@ -344,7 +354,7 @@ export function useWorkspace() {
   return {
     workspaces, selectedId, view, eventState, connection, loading, refreshing, error, pending, notice,
     setNotice, setError, selectWorkspace: select, createWorkspace, createNode, stopNode, setNodeArchived, renameNode, sendNodeMessage,
-    setNodeModel, clearNodeModel, listModels,
+    setNodeModel, clearNodeModel, listModels, answerApproval,
     listExternalSessions, importExternalSessions,
     refresh: manualRefresh, reload,
   };
