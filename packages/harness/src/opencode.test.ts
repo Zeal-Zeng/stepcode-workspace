@@ -107,6 +107,26 @@ describe("OpenCodeAdapter", () => {
     expect(rejected.body).toEqual({ response: "reject" });
   });
 
+  it("switches the model for subsequent prompts without a new session", async () => {
+    const server = new FakeOpenCodeServer();
+    const adapter = openCode(server, { model: { providerID: "anthropic", modelID: "claude-sonnet-4" } });
+    const handle = await adapter.startSession(options());
+    created.push(handle);
+    await server.streamReady;
+
+    await handle.send({ type: "prompt", text: "first" });
+    expect(server.requests.filter((request) => request.path === "/session/ses_1/message").at(-1)?.body).toMatchObject({
+      model: { providerID: "anthropic", modelID: "claude-sonnet-4" },
+    });
+
+    await handle.send({ type: "set_model", provider: "step", modelId: "step-3.7-flash" });
+    await handle.send({ type: "prompt", text: "second" });
+    expect(server.requests.filter((request) => request.path === "/session/ses_1/message").at(-1)?.body).toMatchObject({
+      model: { providerID: "step", modelID: "step-3.7-flash" },
+    });
+    expect(server.requests.filter((request) => request.path === "/session")).toHaveLength(1);
+  });
+
   it("aborts through the session abort endpoint", async () => {
     const server = new FakeOpenCodeServer();
     const adapter = openCode(server);

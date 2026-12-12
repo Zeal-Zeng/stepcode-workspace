@@ -6,9 +6,12 @@ import type {
   ExternalSessionsResponse,
   ImportExternalSessionsInput,
   ImportExternalSessionsResponse,
+  ModelRef,
+  ModelsResponse,
   WorkspaceListResponse,
   WorkspaceResponse,
 } from "@step-workspace/contracts";
+import { withBase } from "../shared/basePath";
 
 export class ApiRequestError extends Error {
   constructor(public readonly code: string, message: string) {
@@ -18,9 +21,9 @@ export class ApiRequestError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(withBase(path), {
     ...init,
-    headers: { "Content-Type": "application/json", ...init?.headers },
+    headers: { ...(init?.body === undefined ? {} : { "Content-Type": "application/json" }), ...init?.headers },
   });
   if (!response.ok) {
     let message = `请求失败 (${response.status})`;
@@ -46,8 +49,13 @@ export const api = {
   createWorkspace: (input: CreateWorkspaceInput) =>
     post<WorkspaceResponse>("/api/workspaces", input),
   getWorkspace: (id: string) => request<WorkspaceResponse>(`/api/workspaces/${id}`),
-  createNode: (id: string, input: { prompt: string; parentNodeId?: string }) =>
+  createNode: (id: string, input: { prompt: string; parentNodeId?: string; model?: ModelRef }) =>
     post<{ node: CanvasNode }>(`/api/workspaces/${id}/nodes`, input),
+  listModels: () => request<ModelsResponse>("/api/models"),
+  setNodeModel: (id: string, nodeId: string, model: ModelRef) =>
+    post<{ node: CanvasNode }>(`/api/workspaces/${id}/nodes/${nodeId}/model`, model),
+  clearNodeModel: (id: string, nodeId: string) =>
+    request<{ node: CanvasNode }>(`/api/workspaces/${id}/nodes/${nodeId}/model`, { method: "DELETE" }),
   stopNode: (id: string, nodeId: string) =>
     post<{ node: CanvasNode }>(`/api/workspaces/${id}/nodes/${nodeId}/stop`),
   setNodeArchived: (id: string, nodeId: string, archived: boolean) =>

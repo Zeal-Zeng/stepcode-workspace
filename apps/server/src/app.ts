@@ -2,14 +2,19 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import cors from "@fastify/cors";
+import fastifyStatic from "@fastify/static";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance } from "fastify";
+import { fileURLToPath } from "node:url";
+import type { OpencodeWorkspaceRpc } from "@step-workspace/opencode-plugin/client";
 import { z } from "zod";
 import type {
   CreateWorkspaceInput,
   GoalBriefInput,
   HumanInputAnswerInput,
   ImportExternalSessionsInput,
+  ModelInfo,
+  ModelRef,
 } from "@step-workspace/contracts";
 import { WorkspaceError, invalidInput } from "./errors.ts";
 import {
@@ -29,6 +34,8 @@ import {
   type OpenCodePermissionMode,
 } from "@step-workspace/harness";
 import { SimpleSessionRuntime } from "./simple-session-runtime.ts";
+import { registerOpencodeRoutes } from "./opencode-routes.ts";
+import { ModelCatalog } from "./models.ts";
 
 const autonomyLevel = z.enum(["conservative", "balanced", "autonomous"]);
 const policySchema = z.object({
@@ -67,9 +74,15 @@ const eventsQuerySchema = z.object({
   after: z.string().regex(/^\d+$/).optional(),
 });
 
+const modelRefSchema = z.object({
+  provider: z.string().trim().min(1),
+  modelId: z.string().trim().min(1),
+});
+
 const createNodeSchema = z.object({
   prompt: z.string().trim().min(1),
   parentNodeId: z.string().min(1).optional(),
+  model: modelRefSchema.optional(),
 });
 
 const sendNodeMessageSchema = z.object({
@@ -123,6 +136,7 @@ export interface CreateAppOptions {
   dataFile?: string;
   logger?: boolean;
   externalSessions?: ExternalSessionStoreOptions;
+  opencodeWorkspace?: OpencodeWorkspaceRpc;
 }
 
 /** Engines this host can run; `WORKSPACE_HARNESS` picks the default for new sessions. */
@@ -150,6 +164,12 @@ export function createHarnessRegistry(env: NodeJS.ProcessEnv = process.env): Har
   return new HarnessRegistry([adapters[selected], ...Object.values(adapters).filter((adapter) => adapter.id !== selected)]);
 }
 
+async function registerWebApp(app: FastifyInstance): Promise<void> {
+  const root = process.env.WORKSPACE_WEB_DIST ?? fileURLToPath(new URL("../../web/dist", import.meta.url));
+  if (!existsSync(root)) return;
+  await app.register(fastifyStatic, { root, prefix: "/" });
+}
+
 export async function createApp(options: CreateAppOptions = {}): Promise<FastifyInstance> {
   const app = Fastify({ logger: options.logger ?? false });
   await app.register(cors, { origin: true });
@@ -160,6 +180,27 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     options.dataFile ?? (process.env.NODE_ENV === "test" ? undefined : defaultDataFile),
   );
   const harnesses = options.harnesses ? new HarnessRegistry(options.harnesses) : createHarnessRegistry();
+  const modelCatalog = new ModelCatalog({ executable: resolveStepCodeBinary() });
+
+  /**
+   * Fail fast on model ids the engine does not advertise. A catalog failure means
+   * the engine is unreachable, so the request is let through and the run reports it;
+   * providers absent from the catalog (other harnesses) are not constrained by it.
+   */
+  const assertKnownModel = async (model: ModelRef | undefined) => {
+    if (!model) return;
+    let models: ModelInfo[];
+    try {
+      models = await modelCatalog.list();
+    } catch (error) {
+      app.log.warn({ err: error }, "Skipping model validation: catalog unavailable");
+      return;
+    }
+    const providerModels = models.filter((entry) => entry.provider === model.provider);
+    if (providerModels.length > 0 && !providerModels.some((entry) => entry.id === model.modelId)) {
+      throw invalidInput(`Unknown model ${model.provider}/${model.modelId}`);
+    }
+  };
   const runTimeoutMs = envDuration("WORKSPACE_RUN_TIMEOUT_MS", 30 * 60_000);
   app.log.info({
     defaultHarness: harnesses.default.id,
@@ -186,6 +227,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
       }));
 
   app.setErrorHandler((error, _request, reply) => {
+    if (typeof error === "object" && error !== null && "type" in error && "message" in error
+      && typeof error.type === "string" && typeof error.message === "string"
+      && ["not_found", "invalid_input", "conflict", "version_conflict"].includes(error.type)) {
+      const status = error.type === "not_found" ? 404 : error.type === "invalid_input" ? 400 : 409;
+      return reply.code(status).send({ code: error.type, message: error.message });
+    }
     if (error instanceof WorkspaceError) {
       return reply.code(error.statusCode).send({
         code: error.code,
@@ -204,7 +251,22 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     return reply.code(500).send({ code: "internal_error", message: error instanceof Error ? error.message : "Unknown error" });
   });
 
+  if (options.opencodeWorkspace) {
+    await registerOpencodeRoutes(app, options.opencodeWorkspace);
+    await registerWebApp(app);
+    return app;
+  }
+
   app.get("/api/workspaces", async () => ({ workspaces: runtime.listWorkspaces() }));
+
+  app.get("/api/models", async () => {
+    try {
+      return { models: await modelCatalog.list() };
+    } catch (error) {
+      app.log.warn({ err: error }, "Model catalog unavailable");
+      return { models: [] };
+    }
+  });
 
   app.post("/api/workspaces", async (request, reply) => {
     const input = createWorkspaceSchema.parse(request.body) as CreateWorkspaceInput;
@@ -256,7 +318,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   app.post("/api/workspaces/:id/nodes", async (request, reply) => {
     const { id } = request.params as { id: string };
     const input = createNodeSchema.parse(request.body);
-    const node = simpleRuntime.createNode(id, input.prompt, input.parentNodeId);
+    await assertKnownModel(input.model);
+    const node = simpleRuntime.createNode(id, input.prompt, input.parentNodeId, input.model);
     return reply.code(201).send({ node });
   });
 
@@ -271,10 +334,26 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     return { node: simpleRuntime.setArchived(id, nodeId, input.archived) };
   });
 
+  app.post("/api/workspaces/:id/nodes/:nodeId/model", async (request) => {
+    const { id, nodeId } = request.params as { id: string; nodeId: string };
+    const input = modelRefSchema.parse(request.body);
+    await assertKnownModel(input);
+    return { node: await simpleRuntime.setNodeModel(id, nodeId, input) };
+  });
+
+  app.delete("/api/workspaces/:id/nodes/:nodeId/model", async (request) => {
+    const { id, nodeId } = request.params as { id: string; nodeId: string };
+    return { node: await simpleRuntime.setNodeModel(id, nodeId, null) };
+  });
+
   app.post("/api/workspaces/:id/nodes/:nodeId/messages", async (request) => {
     const { id, nodeId } = request.params as { id: string; nodeId: string };
     const input = sendNodeMessageSchema.parse(request.body);
-    return { node: await simpleRuntime.sendMessage(id, nodeId, input.message) };
+    const started = await simpleRuntime.startMessage(id, nodeId, input.message);
+    started.done.catch((error: unknown) => {
+      request.log.error({ err: error, nodeId }, "session turn failed");
+    });
+    return { node: started.node };
   });
 
   app.patch("/api/workspaces/:id/nodes/:nodeId/title", async (request) => {
@@ -332,5 +411,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     socket.on("error", unsubscribe);
   });
 
+  await registerWebApp(app);
   return app;
 }

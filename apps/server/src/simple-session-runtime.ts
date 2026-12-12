@@ -1,7 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import type { CanvasMessage, CanvasNode, CanvasNodeOrigin, Id, WorkspaceView } from "@step-workspace/contracts";
+import type { CanvasMessage, CanvasNode, CanvasNodeOrigin, Id, ModelRef, WorkspaceView } from "@step-workspace/contracts";
 import type {
   HarnessEvent,
   HarnessRegistry,
@@ -49,9 +49,24 @@ export class SimpleSessionRuntime {
     private readonly repository: InMemoryWorkspaceRepository,
     private readonly harnesses: HarnessRegistry,
     private readonly options: SimpleSessionRuntimeOptions = {},
-  ) {}
+  ) {
+    this.recoverInterrupted();
+  }
 
-  createNode(workspaceId: Id, prompt: string, parentNodeId?: Id): CanvasNode {
+  /** A restart drops every in-memory engine session; persisted `running` nodes can never settle on their own. */
+  private recoverInterrupted(): void {
+    for (const workspace of this.repository.listWorkspaces()) {
+      for (const node of this.repository.getView(workspace.id).canvasNodes) {
+        if (node.status !== "starting" && node.status !== "running") continue;
+        this.updateNode(workspace.id, node.id, {
+          status: "stopped",
+          error: "Interrupted by a server restart; send a message to continue",
+        }, "canvas.node_stopped");
+      }
+    }
+  }
+
+  createNode(workspaceId: Id, prompt: string, parentNodeId?: Id, model?: ModelRef): CanvasNode {
     const view = this.repository.getView(workspaceId);
     const cleanPrompt = prompt.trim();
     if (!cleanPrompt) throw invalidInput("Prompt is required");
@@ -62,10 +77,11 @@ export class SimpleSessionRuntime {
       ? view.canvasNodes.find((node) => node.id === parentNodeId)
       : undefined;
     if (parentNodeId && !parent) throw notFound("Parent session not found");
-    if (parent && ["starting", "running"].includes(parent.status)) {
-      throw conflict("Wait for the parent session to finish before creating a manual child session");
-    }
     if (parent?.archivedAt) throw conflict("Restore the archived parent session before deriving a child");
+
+    // Children inherit the parent's model unless the caller overrides it.
+    const inherited = parent ? modelRefOf(parent) : undefined;
+    const selected = model ?? inherited;
 
     const now = new Date().toISOString();
     const node: CanvasNode = {
@@ -77,6 +93,7 @@ export class SimpleSessionRuntime {
       prompt: cleanPrompt,
       status: "starting",
       harness: parent?.harness ?? this.harnesses.default.id,
+      ...(selected ? { modelProvider: selected.provider, modelId: selected.modelId } : {}),
       harnessSessionId: null,
       summary: "",
       handoffSummary: parent ? this.buildHandoff(parent) : "",
@@ -167,6 +184,15 @@ export class SimpleSessionRuntime {
   }
 
   async sendMessage(workspaceId: Id, nodeId: Id, text: string): Promise<CanvasNode> {
+    const started = await this.startMessage(workspaceId, nodeId, text);
+    return started.done;
+  }
+
+  /**
+   * Start a turn and return as soon as the engine is running. Completion is pushed
+   * through repository events, so HTTP callers do not hold a request for the whole run.
+   */
+  async startMessage(workspaceId: Id, nodeId: Id, text: string): Promise<{ node: CanvasNode; done: Promise<CanvasNode> }> {
     const view = this.repository.getView(workspaceId);
     const node = view.canvasNodes.find((candidate) => candidate.id === nodeId);
     if (!node) throw notFound("Session node not found");
@@ -188,6 +214,28 @@ export class SimpleSessionRuntime {
       this.updateNode(workspaceId, nodeId, { status: "running", error: null }, "canvas.node_started");
       const latest = this.getNode(workspaceId, nodeId);
       const prompt = this.buildFollowUpPrompt(latest, cleanText, !hadSession);
+      return { node: latest, done: this.completeMessage(workspaceId, nodeId, session, prompt) };
+    } catch (error) {
+      this.runningNodes.delete(nodeId);
+      if (session) {
+        await session.close().catch(() => undefined);
+        this.sessions.delete(nodeId);
+      }
+      this.updateNode(workspaceId, nodeId, {
+        status: "failed",
+        error: error instanceof Error ? error.message : String(error),
+      }, "canvas.node_failed");
+      throw error;
+    }
+  }
+
+  private async completeMessage(
+    workspaceId: Id,
+    nodeId: Id,
+    session: HarnessSessionHandle,
+    prompt: string,
+  ): Promise<CanvasNode> {
+    try {
       const resultText = await this.runSession(session, prompt, workspaceId, nodeId);
       const result = this.parseResult(resultText);
       const current = this.getNode(workspaceId, nodeId);
@@ -199,10 +247,8 @@ export class SimpleSessionRuntime {
       this.spawnChildren(workspaceId, nodeId, result.childSessions);
       return this.getNode(workspaceId, nodeId);
     } catch (error) {
-      if (session) {
-        await session.close().catch(() => undefined);
-        this.sessions.delete(nodeId);
-      }
+      await session.close().catch(() => undefined);
+      this.sessions.delete(nodeId);
       this.updateNode(workspaceId, nodeId, {
         status: "failed",
         error: error instanceof Error ? error.message : String(error),
@@ -227,6 +273,49 @@ export class SimpleSessionRuntime {
     );
   }
 
+  /**
+   * Switch the model for a session node. The choice is persisted on the node and
+   * pushed to a live engine session so the next turn uses it; a busy session is
+   * rejected because mid-turn switching is engine-specific. `null` resets the node
+   * to the engine default: the live session is closed so the next turn starts a
+   * fresh process without `--model`, replaying the transcript from the node.
+   */
+  async setNodeModel(workspaceId: Id, nodeId: Id, model: ModelRef | null): Promise<CanvasNode> {
+    const node = this.getNode(workspaceId, nodeId);
+    if (node.archivedAt) throw conflict("Restore the archived session before switching models");
+    if (this.runningNodes.has(nodeId) || ["starting", "running"].includes(node.status)) {
+      throw conflict("Wait for the session to finish before switching models");
+    }
+    const current = modelRefOf(node);
+    if (!model) {
+      if (!current) return node;
+      const session = this.sessions.get(nodeId);
+      if (session) {
+        this.sessions.delete(nodeId);
+        await session.close().catch(() => undefined);
+      }
+      return this.updateNode(workspaceId, nodeId, {
+        modelProvider: null,
+        modelId: null,
+      }, "canvas.node_model_changed");
+    }
+    if (current?.provider === model.provider && current?.modelId === model.modelId) {
+      return node;
+    }
+    const session = this.sessions.get(nodeId);
+    if (session) {
+      try {
+        await session.send({ type: "set_model", provider: model.provider, modelId: model.modelId });
+      } catch (error) {
+        throw invalidInput(`Could not switch model: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    return this.updateNode(workspaceId, nodeId, {
+      modelProvider: model.provider,
+      modelId: model.modelId,
+    }, "canvas.node_model_changed");
+  }
+
   stopNode(workspaceId: Id, nodeId: Id): CanvasNode {
     const view = this.repository.getView(workspaceId);
     const node = view.canvasNodes.find((candidate) => candidate.id === nodeId);
@@ -245,10 +334,22 @@ export class SimpleSessionRuntime {
   }
 
   private buildHandoff(parent: CanvasNode): string {
-    return [
-      `Parent task: ${parent.prompt}`,
-      parent.summary ? `Parent result: ${parent.summary}` : "Parent result: (not finished yet)",
-    ].join("\n");
+    const active = parent.status === "starting" || parent.status === "running";
+    let resultLine = "Parent result: (not finished yet)";
+    if (active) {
+      const lastUserIndex = parent.messages.findLastIndex((message) => message.role === "user");
+      const partialResult = parent.messages
+        .slice(lastUserIndex + 1)
+        .reverse()
+        .find((message) => message.role === "assistant" && message.content.trim())
+        ?.content.trim();
+      resultLine = partialResult
+        ? `Parent result (in progress): ${partialResult.slice(0, 2000)}`
+        : "Parent result: (in progress, no output yet)";
+    } else if (parent.summary.trim()) {
+      resultLine = `Parent result: ${parent.summary.trim()}`;
+    }
+    return [`Parent task: ${parent.prompt}`, resultLine].join("\n");
   }
 
   private async runNode(node: CanvasNode): Promise<void> {
@@ -302,11 +403,13 @@ export class SimpleSessionRuntime {
 
   private async startSession(workspaceId: Id, node: CanvasNode): Promise<HarnessSessionHandle> {
     const view = this.repository.getView(workspaceId);
+    const model = modelRefOf(node);
     return this.harnesses.get(node.harness).startSession({
       workspaceId,
       taskId: node.id,
       role: node.parentNodeId ? "child" : "main",
       cwd: resolveWorkspaceRoot(view.workspace.rootPath),
+      ...(model ? { modelRef: model } : {}),
     });
   }
 
@@ -460,7 +563,7 @@ export class SimpleSessionRuntime {
     workspaceId: Id,
     nodeId: Id,
     patch: Partial<CanvasNode>,
-    eventType: "canvas.node_started" | "canvas.node_progress" | "canvas.node_completed" | "canvas.node_failed" | "canvas.node_stopped" | "canvas.node_renamed" | "canvas.node_archived" | "canvas.node_restored",
+    eventType: "canvas.node_started" | "canvas.node_progress" | "canvas.node_completed" | "canvas.node_failed" | "canvas.node_stopped" | "canvas.node_renamed" | "canvas.node_model_changed" | "canvas.node_archived" | "canvas.node_restored",
   ): CanvasNode {
     const current = this.getNode(workspaceId, nodeId);
     const node: CanvasNode = { ...current, ...patch, updatedAt: new Date().toISOString() };
@@ -471,6 +574,12 @@ export class SimpleSessionRuntime {
 
 function normalizeTitle(value: string): string {
   return value.replace(/\s+/g, " ").trim().slice(0, MAX_TITLE_LENGTH);
+}
+
+function modelRefOf(node: CanvasNode): ModelRef | undefined {
+  return node.modelProvider && node.modelId
+    ? { provider: node.modelProvider, modelId: node.modelId }
+    : undefined;
 }
 
 function resolveWorkspaceRoot(rootPath: string): string {

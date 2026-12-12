@@ -4,11 +4,14 @@ import type {
   CreateWorkspaceInput,
   ExternalSessionProvider,
   ImportExternalSessionsInput,
+  ModelInfo,
+  ModelRef,
   WorkspaceEvent,
   WorkspaceListResponse,
   WorkspaceView,
 } from "@step-workspace/contracts";
 import { api, ApiRequestError } from "../api/client";
+import { withBase } from "../shared/basePath";
 import { applyNode, emptyEventState, mergeEvents, nodeFromEvent, type EventState } from "./events";
 
 export type ConnectionState = "connecting" | "live" | "reconnecting" | "offline";
@@ -164,7 +167,9 @@ export function useWorkspace() {
     const connect = () => {
       if (stopped) return;
       setConnection(attempt === 0 ? "connecting" : "reconnecting");
-      socket = new WebSocket(`${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws`);
+      socket = new WebSocket(
+        `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${withBase("ws")}`,
+      );
       socket.onopen = () => {
         attempt = 0;
         setConnection("live");
@@ -227,15 +232,44 @@ export function useWorkspace() {
     setNotice(`Workspace「${input.name}」已创建`);
   }, [loadWorkspaces]);
 
-  const createNode = useCallback(async (prompt: string, parentNodeId?: string) => {
+  const createNode = useCallback(async (prompt: string, parentNodeId?: string, model?: ModelRef) => {
     const response = await mutate(
-      (id) => api.createNode(id, { prompt, ...(parentNodeId ? { parentNodeId } : {}) }),
+      (id) => api.createNode(id, {
+        prompt,
+        ...(parentNodeId ? { parentNodeId } : {}),
+        ...(model ? { model } : {}),
+      }),
       "创建会话失败",
       parentNodeId ? "子会话已创建" : "会话已创建",
     );
     if (response) upsertNode(response.node);
     return response?.node ?? null;
   }, [mutate, upsertNode]);
+
+  const setNodeModel = useCallback(async (nodeId: string, model: ModelRef) => {
+    const response = await mutate(
+      (id) => api.setNodeModel(id, nodeId, model),
+      "切换模型失败",
+      `模型已切换为 ${model.modelId}`,
+    );
+    if (response) upsertNode(response.node);
+    return response !== null;
+  }, [mutate, upsertNode]);
+
+  const clearNodeModel = useCallback(async (nodeId: string) => {
+    const response = await mutate(
+      (id) => api.clearNodeModel(id, nodeId),
+      "恢复默认模型失败",
+      "已恢复默认模型",
+    );
+    if (response) upsertNode(response.node);
+    return response !== null;
+  }, [mutate, upsertNode]);
+
+  const listModels = useCallback(async (): Promise<ModelInfo[]> => {
+    const response = await api.listModels();
+    return response.models;
+  }, []);
 
   const stopNode = useCallback(async (nodeId: string) => {
     const response = await mutate((id) => api.stopNode(id, nodeId), "停止会话失败", "会话已停止");
@@ -310,6 +344,7 @@ export function useWorkspace() {
   return {
     workspaces, selectedId, view, eventState, connection, loading, refreshing, error, pending, notice,
     setNotice, setError, selectWorkspace: select, createWorkspace, createNode, stopNode, setNodeArchived, renameNode, sendNodeMessage,
+    setNodeModel, clearNodeModel, listModels,
     listExternalSessions, importExternalSessions,
     refresh: manualRefresh, reload,
   };

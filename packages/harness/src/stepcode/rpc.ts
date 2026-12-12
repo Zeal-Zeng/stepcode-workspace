@@ -55,7 +55,9 @@ interface PendingRequest {
 
 export function buildRpcArgs(options: StartSessionOptions): string[] {
   const args = ["--mode", "rpc", "--include-live-events", "--cwd", options.cwd];
-  if (options.model) args.push("--model", options.model);
+  const model = options.modelRef?.modelId ?? options.model;
+  if (options.modelRef?.provider) args.push("--provider", options.modelRef.provider);
+  if (model) args.push("--model", model);
   args.push(...(options.args ?? []));
   return args;
 }

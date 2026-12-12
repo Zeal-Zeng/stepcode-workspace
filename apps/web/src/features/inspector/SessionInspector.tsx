@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import type { CanvasMessage, CanvasNode } from "@step-workspace/contracts";
+import type { CanvasMessage, CanvasNode, ModelInfo, ModelRef } from "@step-workspace/contracts";
 import { externalProviderLabels, formatTime, harnessLabels, isActive, sessionStatusLabels } from "../../shared/labels";
 import { Markdown } from "../../shared/Markdown";
+import { groupModelsByProvider } from "../../shared/models";
 
 const WIDTH_KEY = "step-workspace.inspector-width";
 const MIN_WIDTH = 320;
@@ -101,6 +102,7 @@ function toolSummary(messages: CanvasMessage[]): string {
 interface Props {
   node: CanvasNode | null;
   nodes: CanvasNode[];
+  models: ModelInfo[];
   pending: boolean;
   open: boolean;
   onClose: () => void;
@@ -110,9 +112,11 @@ interface Props {
   onSelect: (id: string) => void;
   onSend: (node: CanvasNode, message: string) => Promise<boolean>;
   onRename: (node: CanvasNode, title: string) => Promise<boolean>;
+  onSetModel: (node: CanvasNode, model: ModelRef) => Promise<boolean>;
+  onClearModel: (node: CanvasNode) => Promise<boolean>;
 }
 
-export function SessionInspector({ node, nodes, pending, open, onClose, onChild, onStop, onArchive, onSelect, onSend, onRename }: Props) {
+export function SessionInspector({ node, nodes, models, pending, open, onClose, onChild, onStop, onArchive, onSelect, onSend, onRename, onSetModel, onClearModel }: Props) {
   const [draft, setDraft] = useState("");
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
@@ -160,6 +164,9 @@ export function SessionInspector({ node, nodes, pending, open, onClose, onChild,
     cursor = nodes.find((candidate) => candidate.id === parentId);
   }
   const blocked = pending || running || archivedBy !== null;
+  const childBlocked = pending || archivedBy !== null;
+  const modelValue = node.modelProvider && node.modelId ? `${node.modelProvider}/${node.modelId}` : "";
+  const modelIsListed = models.some((model) => model.provider === node.modelProvider && model.id === node.modelId);
 
   const send = async () => {
     const text = draft.trim();
@@ -225,6 +232,34 @@ export function SessionInspector({ node, nodes, pending, open, onClose, onChild,
         <p className="inspector-harness">
           执行引擎 <span className={`harness-badge ${node.harness}`}>{harnessLabels[node.harness]}</span>
         </p>
+        <p className="inspector-model">
+          <label htmlFor="inspector-model">模型</label>
+          <select
+            id="inspector-model"
+            value={modelValue}
+            disabled={blocked || models.length === 0 && !modelValue}
+            title={running ? "运行中不能切换模型，结束后可切换" : "切换模型，下一轮对话生效"}
+            onChange={(event) => {
+              const [provider, modelId] = event.target.value.split("/");
+              if (provider && modelId) void onSetModel(node, { provider, modelId });
+              else void onClearModel(node);
+            }}
+          >
+            <option value="">默认（引擎默认）</option>
+            {groupModelsByProvider(models).map(([provider, providerModels]) => (
+              <optgroup key={provider} label={provider}>
+                {providerModels.map((model) => (
+                  <option key={`${model.provider}/${model.id}`} value={`${model.provider}/${model.id}`}>
+                    {model.id}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+            {modelValue && !modelIsListed && (
+              <option value={modelValue}>{modelValue}（当前）</option>
+            )}
+          </select>
+        </p>
         {node.origin && (
           <p className="inspector-origin">
             导入自 <span className={`import-source ${node.origin.provider}`}>{externalProviderLabels[node.origin.provider]}</span>
@@ -235,7 +270,7 @@ export function SessionInspector({ node, nodes, pending, open, onClose, onChild,
           <button className="parent-link" onClick={() => onSelect(parent.id)}>↖ 来自「{parent.title}」</button>
         )}
         <div className="inspector-actions">
-          <button className="btn primary small" disabled={blocked} onClick={() => onChild(node)}>＋ 子会话</button>
+          <button className="btn primary small" disabled={childBlocked} title={running ? "运行中也可派生，携带当前进展快照" : "从这里派生子会话"} onClick={() => onChild(node)}>＋ 子会话</button>
           {running && <button className="btn danger small" disabled={pending} onClick={() => onStop(node)}>■ 停止</button>}
           {!archivedBy && (
             <button

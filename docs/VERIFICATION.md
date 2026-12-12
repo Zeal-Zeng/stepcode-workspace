@@ -1,0 +1,132 @@
+# Step Workspace 验证记录
+
+| 项目 | 内容 |
+| --- | --- |
+| 验证日期 | 2026-12-12 |
+| OpenCode | 2.5.0 |
+| Node.js | 22.23.2 |
+| 包管理 | Corepack + pnpm 9.15.9 |
+| BFF 地址 | `http://127.0.0.1:8788` |
+
+> 本机 `127.0.0.1:8787` 已被 2026-12-04 启动的旧 Workspace 服务占用，因此本次联调使用 `8788`，未停止或修改旧服务。
+
+## 1. 全仓库门禁
+
+执行：
+
+```bash
+corepack pnpm check
+```
+
+结果：**通过**。
+
+- 类型检查：`contracts`、`harness`、`opencode-plugin`、`server`、`web` 全部通过。
+- 测试：115 个全部通过。
+  - Web：25
+  - Harness：33
+  - OpenCode Plugin：10
+  - Server：47
+- 构建：
+  - Web：`dist/assets/index-BPET6ztM.js`，510.81 kB
+  - Desktop GUI：`packages/opencode-plugin/dist/gui-experimental.cjs`，108.94 kB
+  - Server / Contracts / Harness：TypeScript 构建通过
+
+非阻塞警告：
+
+- Web 主 chunk 超过 500 kB。
+- React Compiler 的模块级 `use no memo` 指令提示。
+- Zod 源码中的 Rollup 注释位置提示。
+
+## 2. 真实 OpenCode RPC
+
+通过 `connectOpencodeWorkspace()` 连接本机 OpenCode Service，验证：
+
+- `listWorkspaces` / `getWorkspace` 返回插件 Workspace。
+- `createNode` 创建原生 OpenCode Session，并返回 `harnessSessionId`。
+- 节点执行完成后状态为 `completed`，消息历史包含真实 user / assistant 内容。
+- `renameNode` 同步修改原生 Session 标题。
+- `setNodeArchived` 写入归档时间并产生事件。
+- `getEvents` 能回放 Workspace 事件。
+
+状态投影回归：OpenCode 的 `time.busy` 是历史时间戳，不会在完成后删除；插件现在优先根据 `outcome` / `time.idle` 判断完成状态，避免节点一直显示“运行中”。
+
+## 3. BFF 与 WebSocket
+
+执行：
+
+```bash
+PORT=8788 WORKSPACE_BACKEND=opencode corepack pnpm --filter @step-workspace/server start
+corepack pnpm exec tsx .tmp/verify-bff-ws.ts
+```
+
+结果：
+
+```json
+{"streamedEvent":"evt_d4e49530-d085-4a13-af5c-b14ea63febe9","streamedType":"canvas.node_renamed","historyEvents":1,"lastSequence":35}
+```
+
+验证点：
+
+- REST 契约正确映射到插件 RPC。
+- Zod 输入校验返回 HTTP 400。
+- RPC `not_found` 映射为 HTTP 404，`conflict` 映射为 HTTP 409。
+- 真实请求不存在的 Workspace 返回 HTTP 404，并保留插件错误消息；已修复 RPC 声明错误缺少 `data` 时被 OpenCode 包装为 `rpc.internal` 的问题。
+- WebSocket 实时收到 `canvas.node_renamed`。
+- 同一事件可通过 `GET /api/workspaces/:id/events?after=...` 回放。
+
+## 4. Web 画布
+
+通过浏览器打开 `http://127.0.0.1:8788/`，验证：
+
+- 页面标题为 `Step Workspace — Session Canvas`。
+- Workspace 导航显示测试 Workspace。
+- 画布节点显示 `completed` 与 OpenCode 引擎徽标。
+- Inspector 显示真实 user / assistant 消息历史。
+- WebSocket 连接状态为“已连接”。
+- 浏览器控制台无 error。
+
+![OpenCode Web 画布联调](assets/opencode-web-verification.jpg)
+
+## 5. Desktop GUI
+
+已完成并验证：
+
+- `gui.tsx` 注册命令面板入口、Session 侧栏菜单和侧栏 Panel。
+- 侧栏展示 Workspace 列表、完整 Session 树、运行状态、消息数量和摘要。
+- 订阅插件 `updated` 事件并自动刷新所选 Workspace。
+- 点击 Session 节点通过 `ctx.tabs.open` 打开原生 OpenCode Session。
+- 支持 `WebContentsView` 内嵌完整 Web 工作台。
+- GUI bundle 通过 Vite 预设构建为单个 CommonJS 文件。
+
+原生 Desktop 窗口的视觉检查需在 OpenCode Desktop 中执行命令 **Open Step Workspace**；当前 Shell 环境完成的是 GUI 类型检查、构建和插件热加载验证。
+
+## 6. data-agent 改动合并
+
+2026-12-12 从 `data-agent:/data/project/step-workspace` 合并未推送提交 `f556cd0`（`feat(workspace): 支持多执行引擎与会话模型选择`）。以该提交父版本为基线做三方合并，保留本地 OpenCode 插件、BFF 和 Desktop 改动。
+
+合入内容：
+
+- StepCode Adapter 重构为统一 `@step-workspace/harness`，新增 OpenCode HTTP/SSE Harness。
+- 模型目录、会话级模型选择/切换/继承，以及运行中派生子会话的进展快照。
+- 异步运行、重启恢复、旧数据迁移和 Web base path 支持。
+- 对应契约、Web UI、文档和回归测试。
+
+合并后再次执行 `corepack pnpm check`，类型检查、115 个测试和全部构建通过。
+
+## 7. 关键变更文件
+
+- `packages/opencode-plugin/src/index.ts`：Server RPC 注册、权威消息历史读取、事件订阅。
+- `packages/opencode-plugin/src/rpc-errors.ts`：将运行时失败转换为 OpenCode RPC 声明的错误结构。
+- `packages/opencode-plugin/src/rpc-errors.test.ts`：RPC 错误数据回归测试。
+- `packages/opencode-plugin/src/rpc.ts`：RPC Schema、状态投影、父子 Session 兼容。
+- `packages/opencode-plugin/src/runtime.ts`：Session 树、handoff、归档、重命名、导入、同步、外部会话预览。
+- `packages/opencode-plugin/src/gui.tsx`：Desktop 侧栏与实时 Session 树。
+- `packages/opencode-plugin/src/gui/session-tree.ts`：树展开与异常数据保护。
+- `packages/opencode-plugin/src/runtime.test.ts`：运行时回归测试。
+- `packages/opencode-plugin/src/gui/session-tree.test.ts`：Session 树测试。
+- `apps/server/src/opencode-routes.ts`：OpenCode BFF、Zod 校验、WebSocket 桥接。
+- `apps/server/src/app.ts`：OpenCode 后端模式与 RPC 错误映射。
+- `apps/server/test/opencode-routes.test.ts`：BFF / WebSocket 契约测试。
+- `README.md`、`docs/PRD.md`、`docs/SESSION_CANVAS.md`、`docs/IMPLEMENTATION_PLAN.md`：插件模式与 Desktop 使用说明。
+
+全局配置 `~/.config/opencode/opencode.json` 已追加本地插件，保留原有 `opencode-courier` 与其他配置；`workspaceUrl` 指向 `http://127.0.0.1:8788`。

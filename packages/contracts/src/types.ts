@@ -4,6 +4,22 @@ export type IsoDateTime = string;
 /** Execution engine that runs a session. */
 export type HarnessId = "stepcode" | "opencode";
 
+/** Model selection for a session run. */
+export interface ModelRef {
+  provider: string;
+  modelId: string;
+}
+
+/** One model advertised by the engine's model catalog. */
+export interface ModelInfo {
+  provider: string;
+  id: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  thinking?: boolean;
+  images?: boolean;
+}
+
 export type WorkspaceStatus =
   | "draft"
   | "planning"
@@ -277,6 +293,9 @@ export interface CanvasNode {
   status: CanvasNodeStatus;
   /** Engine that runs this session. Absent on legacy nodes; treat as "stepcode". */
   harness: HarnessId;
+  /** Model for this node's runs; absent or null means the engine default. */
+  modelProvider?: string | null;
+  modelId?: string | null;
   /** Engine-native session id for the live run. */
   harnessSessionId: string | null;
   summary: string;

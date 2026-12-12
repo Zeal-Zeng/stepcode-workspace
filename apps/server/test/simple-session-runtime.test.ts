@@ -14,6 +14,8 @@ import { InMemoryWorkspaceRepository } from "../src/repository.ts";
 import { SimpleSessionRuntime } from "../src/simple-session-runtime.ts";
 
 class ScriptedSession implements HarnessSessionHandle {
+  readonly sentInputs: HarnessInput[] = [];
+
   constructor(
     readonly id: string,
     private readonly response: unknown,
@@ -21,6 +23,7 @@ class ScriptedSession implements HarnessSessionHandle {
   ) {}
 
   async send(input: HarnessInput): Promise<void> {
+    this.sentInputs.push(input);
     if (input.type === "prompt") this.prompts?.push(input.text);
     const events: HarnessEvent[] = [
       { type: "assistant_message", text: JSON.stringify(this.response) },
@@ -47,17 +50,69 @@ class ScriptedAdapter implements HarnessAdapter {
   readonly id = "stepcode" as const;
   readonly name = "scripted";
   readonly prompts: string[] = [];
+  readonly startOptions: StartSessionOptions[] = [];
+  readonly sessions: ScriptedSession[] = [];
   private counter = 0;
 
   async startSession(options: StartSessionOptions): Promise<HarnessSessionHandle> {
+    this.startOptions.push(options);
     const response = options.role === "child"
       ? { title: "Child result title", summary: "child completed", childSessions: [] }
       : { title: "Root result title", summary: "root completed", childSessions: [{ prompt: " investigate the child problem" }] };
-    return new ScriptedSession(`scripted-${++this.counter}`, response, this.prompts);
+    const session = new ScriptedSession(`scripted-${++this.counter}`, response, this.prompts);
+    this.sessions.push(session);
+    return session;
   }
 
   async healthCheck(): Promise<{ ok: boolean; version: string }> {
     return { ok: true, version: "scripted-1" };
+  }
+}
+
+class HeldSession implements HarnessSessionHandle {
+  private readonly listeners = new Set<(event: HarnessEvent) => void>();
+
+  constructor(readonly id: string) {}
+
+  async send(input: HarnessInput): Promise<void> {
+    if (input.type !== "prompt") return;
+    this.emit({ type: "assistant_message", text: "partial parent output" });
+  }
+
+  settle(): void {
+    this.emit({ type: "assistant_message", text: JSON.stringify({ summary: "parent finished", childSessions: [] }) });
+    this.emit({ type: "settled" });
+  }
+
+  subscribe(listener: (event: HarnessEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  async close(): Promise<void> {
+    this.listeners.clear();
+  }
+
+  private emit(event: HarnessEvent): void {
+    for (const listener of this.listeners) listener(event);
+  }
+}
+
+class HeldAdapter implements HarnessAdapter {
+  readonly id = "stepcode" as const;
+  readonly name = "held";
+  readonly held = new HeldSession("held-parent");
+  private childCounter = 0;
+
+  async startSession(options: StartSessionOptions): Promise<HarnessSessionHandle> {
+    if (options.role === "child") {
+      return new ScriptedSession(`held-child-${++this.childCounter}`, { summary: "child completed", childSessions: [] });
+    }
+    return this.held;
+  }
+
+  async healthCheck(): Promise<{ ok: boolean; version: string }> {
+    return { ok: true, version: "held-1" };
   }
 }
 
@@ -114,11 +169,12 @@ class PacedAdapter implements HarnessAdapter {
   }
 }
 
-function createRuntime(): { runtime: SimpleSessionRuntime; repository: InMemoryWorkspaceRepository; rootPath: string } {
+function createRuntime(): { runtime: SimpleSessionRuntime; repository: InMemoryWorkspaceRepository; rootPath: string; adapter: ScriptedAdapter } {
   const repository = new InMemoryWorkspaceRepository();
-  const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([new ScriptedAdapter()]), { runTimeoutMs: 1000 });
+  const adapter = new ScriptedAdapter();
+  const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([adapter]), { runTimeoutMs: 1000 });
   const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-simple-test-"));
-  return { runtime, repository, rootPath };
+  return { runtime, repository, rootPath, adapter };
 }
 
 describe("SimpleSessionRuntime", () => {
@@ -218,7 +274,7 @@ describe("SimpleSessionRuntime", () => {
     }
   });
 
-  it("creates a manual child session from a finished parent", async () => {
+  it("creates a manual child from a finished parent", async () => {
     const { runtime, repository, rootPath } = createRuntime();
     try {
       const workspace = repository.createWorkspace({ name: "Manual", rootPath });
@@ -231,6 +287,113 @@ describe("SimpleSessionRuntime", () => {
       expect(child.parentNodeId).toBe(root.id);
       expect(child.handoffSummary).toContain("Root task");
       expect(child.handoffSummary).toContain("root completed");
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("creates a manual child from a running parent and snapshots its partial output", async () => {
+    const repository = new InMemoryWorkspaceRepository();
+    const adapter = new HeldAdapter();
+    const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([adapter]), { runTimeoutMs: 5000 });
+    const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-running-child-test-"));
+    try {
+      const workspace = repository.createWorkspace({ name: "Running child", rootPath });
+      const workspaceId = workspace.workspace.id;
+      const root = runtime.createNode(workspaceId, "Long root task");
+
+      await vi.waitFor(() => {
+        const current = repository.getView(workspaceId).canvasNodes.find((node) => node.id === root.id)!;
+        expect(current.status).toBe("running");
+        expect(current.messages.some((message) => message.role === "assistant" && message.content === "partial parent output")).toBe(true);
+      });
+
+      const child = runtime.createNode(workspaceId, "Child while running", root.id);
+      expect(child.parentNodeId).toBe(root.id);
+      expect(child.handoffSummary).toContain("Parent task: Long root task");
+      expect(child.handoffSummary).toContain("Parent result (in progress): partial parent output");
+
+      await vi.waitFor(() => {
+        const childNode = repository.getView(workspaceId).canvasNodes.find((node) => node.id === child.id)!;
+        expect(childNode.status).toBe("completed");
+      });
+
+      adapter.held.settle();
+      await vi.waitFor(() => {
+        const current = repository.getView(workspaceId).canvasNodes.find((node) => node.id === root.id)!;
+        expect(current.status).toBe("completed");
+        expect(current.summary).toBe("parent finished");
+      });
+
+      const followUp = runtime.sendMessage(workspaceId, root.id, "Follow-up while running");
+      await vi.waitFor(() => {
+        const current = repository.getView(workspaceId).canvasNodes.find((node) => node.id === root.id)!;
+        expect(current.status).toBe("running");
+      });
+      const secondChild = runtime.createNode(workspaceId, "Child of the follow-up", root.id);
+      expect(secondChild.handoffSummary).toContain("Parent result (in progress): partial parent output");
+      expect(secondChild.handoffSummary).not.toContain("parent finished");
+
+      adapter.held.settle();
+      await followUp;
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("returns from startMessage before the turn settles", async () => {
+    const repository = new InMemoryWorkspaceRepository();
+    const adapter = new HeldAdapter();
+    const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([adapter]), { runTimeoutMs: 5000 });
+    const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-async-message-test-"));
+    try {
+      const workspace = repository.createWorkspace({ name: "Async message", rootPath });
+      const workspaceId = workspace.workspace.id;
+      const root = runtime.createNode(workspaceId, "Async root task");
+      await vi.waitFor(() => {
+        expect(repository.getView(workspaceId).canvasNodes.find((node) => node.id === root.id)!.status).toBe("running");
+      });
+      adapter.held.settle();
+      await vi.waitFor(() => {
+        expect(repository.getView(workspaceId).canvasNodes.find((node) => node.id === root.id)!.status).toBe("completed");
+      });
+
+      const started = await runtime.startMessage(workspaceId, root.id, "Async follow-up");
+      expect(started.node.status).toBe("running");
+      const running = repository.getView(workspaceId).canvasNodes.find((node) => node.id === root.id)!;
+      expect(running.status).toBe("running");
+      expect(running.messages.some((message) => message.role === "user" && message.content === "Async follow-up")).toBe(true);
+
+      adapter.held.settle();
+      const finished = await started.done;
+      expect(finished.status).toBe("completed");
+      expect(finished.messages.filter((message) => message.role === "assistant").at(-1)?.content).toBe("parent finished");
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("marks nodes left running by a restart as stopped and resumable", async () => {
+    const repository = new InMemoryWorkspaceRepository();
+    const held = new HeldAdapter();
+    const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([held]), { runTimeoutMs: 5000 });
+    const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-restart-recovery-test-"));
+    try {
+      const workspace = repository.createWorkspace({ name: "Restart recovery", rootPath });
+      const workspaceId = workspace.workspace.id;
+      const root = runtime.createNode(workspaceId, "Interrupted task");
+      await vi.waitFor(() => {
+        expect(repository.getView(workspaceId).canvasNodes.find((node) => node.id === root.id)!.status).toBe("running");
+      });
+
+      const adapter = new ScriptedAdapter();
+      const restarted = new SimpleSessionRuntime(repository, new HarnessRegistry([adapter]), { runTimeoutMs: 1000 });
+      const recovered = repository.getView(workspaceId).canvasNodes.find((node) => node.id === root.id)!;
+      expect(recovered.status).toBe("stopped");
+      expect(recovered.error).toContain("server restart");
+
+      await restarted.sendMessage(workspaceId, root.id, "Continue after restart");
+      expect(repository.getView(workspaceId).canvasNodes.find((node) => node.id === root.id)!.status).toBe("completed");
     } finally {
       rmSync(rootPath, { recursive: true, force: true });
     }
@@ -314,6 +477,122 @@ describe("SimpleSessionRuntime", () => {
       expect(repository.getEvents(workspaceId).map((event) => event.type)).toEqual(
         expect.arrayContaining(["canvas.node_archived", "canvas.node_restored"]),
       );
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("passes the selected model to the harness and inherits it in child sessions", async () => {
+    const { runtime, repository, rootPath, adapter } = createRuntime();
+    try {
+      const workspace = repository.createWorkspace({ name: "Models", rootPath });
+      const workspaceId = workspace.workspace.id;
+      const root = runtime.createNode(workspaceId, "Root task", undefined, { provider: "step", modelId: "step-3.7-flash" });
+      expect(adapter.startOptions[0]?.modelRef).toEqual({ provider: "step", modelId: "step-3.7-flash" });
+
+      await vi.waitFor(() => {
+        const nodes = repository.getView(workspaceId).canvasNodes;
+        expect(nodes).toHaveLength(2);
+        expect(nodes.every((node) => node.status === "completed")).toBe(true);
+      });
+
+      const child = repository.getView(workspaceId).canvasNodes.find((node) => node.parentNodeId === root.id)!;
+      expect(child.modelProvider).toBe("step");
+      expect(child.modelId).toBe("step-3.7-flash");
+      expect(adapter.startOptions[1]?.modelRef).toEqual({ provider: "step", modelId: "step-3.7-flash" });
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("switches the model on a live session and persists the choice", async () => {
+    const { runtime, repository, rootPath, adapter } = createRuntime();
+    try {
+      const workspace = repository.createWorkspace({ name: "Switch", rootPath });
+      const workspaceId = workspace.workspace.id;
+      const root = runtime.createNode(workspaceId, "Root task");
+      await vi.waitFor(() => {
+        const nodes = repository.getView(workspaceId).canvasNodes;
+        expect(nodes).toHaveLength(2);
+        expect(nodes.every((node) => node.status === "completed")).toBe(true);
+      });
+
+      const before = repository.getView(workspaceId).canvasNodes.find((node) => node.id === root.id)!;
+      const switched = await runtime.setNodeModel(workspaceId, root.id, { provider: "step", modelId: "step-3.5-flash" });
+      expect(switched.modelProvider).toBe("step");
+      expect(switched.modelId).toBe("step-3.5-flash");
+
+      const session = adapter.sessions.find((candidate) => candidate.id === before.harnessSessionId)!;
+      expect(session.sentInputs.at(-1)).toEqual({ type: "set_model", provider: "step", modelId: "step-3.5-flash" });
+      expect(repository.getEvents(workspaceId).map((event) => event.type)).toContain("canvas.node_model_changed");
+
+      const continued = await runtime.sendMessage(workspaceId, root.id, "Follow-up");
+      expect(continued.harnessSessionId).toBe(before.harnessSessionId);
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("resets to the engine default by dropping the live session and next start has no model", async () => {
+    const { runtime, repository, rootPath, adapter } = createRuntime();
+    try {
+      const workspace = repository.createWorkspace({ name: "Reset", rootPath });
+      const workspaceId = workspace.workspace.id;
+      const root = runtime.createNode(workspaceId, "Root task", undefined, { provider: "step", modelId: "step-3.7-flash" });
+      await vi.waitFor(() => {
+        const nodes = repository.getView(workspaceId).canvasNodes;
+        expect(nodes).toHaveLength(2);
+        expect(nodes.every((node) => node.status === "completed")).toBe(true);
+      });
+
+      const cleared = await runtime.setNodeModel(workspaceId, root.id, null);
+      expect(cleared.modelProvider ?? null).toBeNull();
+      expect(cleared.modelId ?? null).toBeNull();
+      expect(repository.getEvents(workspaceId).at(-1)?.type).toBe("canvas.node_model_changed");
+
+      const continued = await runtime.sendMessage(workspaceId, root.id, "Use the default model");
+      expect(continued.status).toBe("completed");
+      const afterReset = adapter.startOptions.slice(2);
+      expect(afterReset.length).toBeGreaterThan(0);
+      expect(afterReset.every((options) => !("modelRef" in options))).toBe(true);
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("persists a model switch when the live session is gone and uses it for the next run", async () => {
+    const { runtime, repository, rootPath } = createRuntime();
+    try {
+      const workspace = repository.createWorkspace({ name: "Restarted", rootPath });
+      const workspaceId = workspace.workspace.id;
+      const root = runtime.createNode(workspaceId, "Root task");
+      await vi.waitFor(() => {
+        const nodes = repository.getView(workspaceId).canvasNodes;
+        expect(nodes).toHaveLength(2);
+        expect(nodes.every((node) => node.status === "completed")).toBe(true);
+      });
+
+      const adapter = new ScriptedAdapter();
+      const restarted = new SimpleSessionRuntime(repository, new HarnessRegistry([adapter]), { runTimeoutMs: 1000 });
+      const switched = await restarted.setNodeModel(workspaceId, root.id, { provider: "step", modelId: "step-5" });
+      expect(switched.modelId).toBe("step-5");
+
+      await restarted.sendMessage(workspaceId, root.id, "Continue after restart");
+      expect(adapter.startOptions[0]?.modelRef).toEqual({ provider: "step", modelId: "step-5" });
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects switching the model while the session is running", async () => {
+    const repository = new InMemoryWorkspaceRepository();
+    const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([new PacedAdapter()]), { runTimeoutMs: 1000 });
+    const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-busy-test-"));
+    try {
+      const workspace = repository.createWorkspace({ name: "Busy", rootPath });
+      const node = runtime.createNode(workspace.workspace.id, "Slow task");
+      await expect(runtime.setNodeModel(workspace.workspace.id, node.id, { provider: "step", modelId: "step-5" }))
+        .rejects.toThrow(/Wait for the session to finish/);
     } finally {
       rmSync(rootPath, { recursive: true, force: true });
     }

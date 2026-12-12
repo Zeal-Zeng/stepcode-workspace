@@ -71,10 +71,12 @@ describe("StepCodeHarnessAdapter", () => {
     handle.subscribe((event) => received.push(event));
     await handle.send({ type: "prompt", text: "do it" });
     await handle.send({ type: "abort" });
+    await handle.send({ type: "set_model", provider: "step", modelId: "step-3.7-flash" });
 
     expect(session.commands).toEqual([
       { type: "prompt", message: "do it" },
       { type: "abort" },
+      { type: "set_model", provider: "step", modelId: "step-3.7-flash" },
     ]);
     expect(received).toEqual([
       { type: "assistant_message", text: "done" },

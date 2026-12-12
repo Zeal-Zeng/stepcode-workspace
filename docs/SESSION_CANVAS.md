@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 状态 | 当前默认产品方向 |
-| 更新日期 | 2026-12-04 |
+| 更新日期 | 2026-12-12 |
 
 ## 1. 核心模型
 
@@ -93,6 +93,19 @@ Workspace、节点和事件持久化到 `~/.step-workspace/workspaces.json`，�
 
 外部存储只读，不会修改 `~/.claude` 或 `opencode.db`。
 
-## 7. 旧 Workflow 代码
+## 7. OpenCode V2 插件与 Desktop
+
+OpenCode 插件模式复用同一套会话树模型，但状态来源与入口有所不同：
+
+- **权威状态**：OpenCode Session 及其消息历史；插件只保存 Workspace 元数据、画布位置、归档和事件历史。
+- **RPC**：插件注册 `step-workspace.*` 方法和 `updated` 事件，Web/Desktop 共用契约。
+- **Web**：Fastify BFF 在服务端完成 OpenCode 服务发现与 Basic Auth，浏览器不接触凭据。
+- **Desktop**：GUI Plugin 在 Session 侧栏展示 Workspace、完整 Session 树、状态与摘要；点击节点打开原生 Session，也可内嵌完整 Web 工作台。
+- **权限**：工具执行与高风险操作继续使用 OpenCode 原生权限确认。
+- **存储边界**：不直接读取或修改 `opencode.db`；消息历史统一通过 `client.message.list({ sessionID })` 获取。
+
+启动与配置命令见 [README](../README.md#opencode-v2-插件模式)。
+
+## 8. 旧 Workflow 代码
 
 原 Workflow、Plan、Task Graph 代码保留用于历史兼容和实验，但不再是默认 UI 和默认运行路径。
