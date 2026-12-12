@@ -5,7 +5,10 @@ export interface StartSessionOptions {
   taskId: string | null;
   role: "main" | "child";
   cwd: string;
+  /** Engine-native model identifier, e.g. `step-3.7-flash` (StepCode `--model`). */
   model?: string;
+  /** Provider-qualified model selection; preferred over `model` when both are set. */
+  modelRef?: { provider: string; modelId: string };
   thinkingLevel?: string;
   env?: Record<string, string>;
   args?: string[];
@@ -30,7 +33,9 @@ export type HarnessEvent =
 
 export type HarnessInput =
   | { type: "prompt"; text: string }
-  | { type: "abort" };
+  | { type: "abort" }
+  /** Switch model on a live session; applies to subsequent turns. */
+  | { type: "set_model"; provider: string; modelId: string };
 
 export interface HarnessSessionHandle {
   readonly id: string;

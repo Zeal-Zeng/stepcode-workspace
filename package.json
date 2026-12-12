@@ -7,11 +7,11 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "dev": "pnpm --parallel -r dev",
-    "build": "pnpm -r build",
-    "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test",
-    "check": "pnpm run typecheck && pnpm run test && pnpm run build"
+    "dev": "corepack pnpm --parallel -r dev",
+    "build": "corepack pnpm -r build",
+    "typecheck": "corepack pnpm -r typecheck",
+    "test": "corepack pnpm -r test",
+    "check": "corepack pnpm run typecheck && corepack pnpm run test && corepack pnpm run build"
   },
   "devDependencies": {
     "typescript": "5.9.3",

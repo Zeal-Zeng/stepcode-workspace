@@ -1,5 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
+import type { HarnessAdapter, HarnessEvent, HarnessInput, HarnessSessionHandle } from "@step-workspace/harness";
 import { createApp } from "../src/app.ts";
 
 let app: FastifyInstance | undefined;
@@ -119,3 +123,225 @@ describe("WebSocket", () => {
     ws.close();
   });
 });
+
+describe("Model selection API", () => {
+  it("lists models from the engine CLI", async () => {
+    const fixture = mkdtempSync(join(tmpdir(), "step-models-api-"));
+    const previous = process.env.STEPCODE_BINARY;
+    try {
+      const executable = join(fixture, "step");
+      writeFileSync(executable, "#!/bin/sh\nprintf 'provider  model  context  max-out  thinking  images\\nstep  step-3.7-flash  262.1K  64K  no  no\\n'\n");
+      chmodSync(executable, 0o755);
+      process.env.STEPCODE_BINARY = executable;
+      app = await createApp({ harnesses: [new InstantAdapter()] });
+      await app.ready();
+      const response = await app.inject({ method: "GET", url: "/api/models" });
+      expect(response.statusCode).toBe(200);
+      expect(response.json().models).toEqual([
+        { provider: "step", id: "step-3.7-flash", contextWindow: 268390, maxTokens: 65536, thinking: false, images: false },
+      ]);
+    } finally {
+      if (previous === undefined) delete process.env.STEPCODE_BINARY;
+      else process.env.STEPCODE_BINARY = previous;
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects model ids the engine does not advertise", async () => {
+    const fixture = mkdtempSync(join(tmpdir(), "step-models-api-"));
+    const previous = process.env.STEPCODE_BINARY;
+    const rootPath = mkdtempSync(join(tmpdir(), "step-models-api-"));
+    try {
+      const executable = join(fixture, "step");
+      writeFileSync(executable, "#!/bin/sh\nprintf 'provider  model  context  max-out  thinking  images\\nstep  step-3.7-flash  262.1K  64K  no  no\\n'\n");
+      chmodSync(executable, 0o755);
+      process.env.STEPCODE_BINARY = executable;
+      app = await createApp({ harnesses: [new InstantAdapter()] });
+      await app.ready();
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/workspaces",
+        payload: { name: "Validated", rootPath },
+      });
+      const workspaceId = created.json().workspace.workspace.id;
+      const rejected = await app.inject({
+        method: "POST",
+        url: `/api/workspaces/${workspaceId}/nodes`,
+        payload: { prompt: "Typo model", model: { provider: "step", modelId: "step-9" } },
+      });
+      expect(rejected.statusCode).toBe(400);
+      expect(rejected.json().message).toContain("Unknown model");
+
+      const accepted = await app.inject({
+        method: "POST",
+        url: `/api/workspaces/${workspaceId}/nodes`,
+        payload: { prompt: "Known model", model: { provider: "step", modelId: "step-3.7-flash" } },
+      });
+      expect(accepted.statusCode).toBe(201);
+
+      const foreignProvider = await app.inject({
+        method: "POST",
+        url: `/api/workspaces/${workspaceId}/nodes`,
+        payload: { prompt: "Other harness", model: { provider: "anthropic", modelId: "claude-sonnet-5" } },
+      });
+      expect(foreignProvider.statusCode).toBe(201);
+    } finally {
+      if (previous === undefined) delete process.env.STEPCODE_BINARY;
+      else process.env.STEPCODE_BINARY = previous;
+      rmSync(fixture, { recursive: true, force: true });
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("stores the model chosen for a new node and switches it on a live session", async () => {
+    const adapter = new InstantAdapter();
+    const rootPath = mkdtempSync(join(tmpdir(), "step-models-api-"));
+    app = await createApp({ harnesses: [adapter] });
+    await app.ready();
+    try {
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/workspaces",
+        payload: { name: "Models", rootPath },
+      });
+      const workspaceId = created.json().workspace.workspace.id;
+      const nodeResponse = await app.inject({
+        method: "POST",
+        url: `/api/workspaces/${workspaceId}/nodes`,
+        payload: { prompt: "Root task", model: { provider: "step", modelId: "step-3.5-flash" } },
+      });
+      expect(nodeResponse.statusCode).toBe(201);
+      expect(nodeResponse.json().node.modelId).toBe("step-3.5-flash");
+
+      const nodeId = nodeResponse.json().node.id;
+      await vi.waitFor(async () => {
+        const view = await app!.inject({ method: "GET", url: `/api/workspaces/${workspaceId}` });
+        const node = view.json().workspace.canvasNodes.find((candidate: { id: string }) => candidate.id === nodeId);
+        expect(node?.status).toBe("completed");
+      });
+
+      const switched = await app.inject({
+        method: "POST",
+        url: `/api/workspaces/${workspaceId}/nodes/${nodeId}/model`,
+        payload: { provider: "step", modelId: "step-5" },
+      });
+      expect(switched.statusCode).toBe(200);
+      expect(switched.json().node.modelId).toBe("step-5");
+      expect(adapter.setModels).toEqual([{ type: "set_model", provider: "step", modelId: "step-5" }]);
+
+      const events = await app.inject({ method: "GET", url: `/api/workspaces/${workspaceId}/events` });
+      expect(events.json().events.map((event: { type: string }) => event.type)).toContain("canvas.node_model_changed");
+
+      const invalid = await app.inject({
+        method: "POST",
+        url: `/api/workspaces/${workspaceId}/nodes/${nodeId}/model`,
+        payload: { provider: "step" },
+      });
+      expect(invalid.statusCode).toBe(400);
+
+      const cleared = await app.inject({
+        method: "DELETE",
+        url: `/api/workspaces/${workspaceId}/nodes/${nodeId}/model`,
+      });
+      expect(cleared.statusCode).toBe(200);
+      expect(cleared.json().node.modelId ?? null).toBeNull();
+      const afterClear = await app.inject({ method: "GET", url: `/api/workspaces/${workspaceId}` });
+      const persisted = afterClear.json().workspace.canvasNodes.find((candidate: { id: string }) => candidate.id === nodeId);
+      expect(persisted.modelId ?? null).toBeNull();
+      expect(persisted.modelProvider ?? null).toBeNull();
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a model switch while the node is running", async () => {
+    const previous = process.env.WORKSPACE_RUN_TIMEOUT_MS;
+    process.env.WORKSPACE_RUN_TIMEOUT_MS = "5000";
+    const rootPath = mkdtempSync(join(tmpdir(), "step-busy-"));
+    try {
+      app = await createApp({ harnesses: [new SilentAdapter()] });
+      await app.ready();
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/workspaces",
+        payload: { name: "Busy", rootPath },
+      });
+      const workspaceId = created.json().workspace.workspace.id;
+      const node = await app.inject({
+        method: "POST",
+        url: `/api/workspaces/${workspaceId}/nodes`,
+        payload: { prompt: "Slow task" },
+      });
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/workspaces/${workspaceId}/nodes/${node.json().node.id}/model`,
+        payload: { provider: "step", modelId: "step-5" },
+      });
+      expect(response.statusCode).toBe(409);
+      expect(response.json().code).toBe("version_conflict");
+    } finally {
+      if (previous === undefined) delete process.env.WORKSPACE_RUN_TIMEOUT_MS;
+      else process.env.WORKSPACE_RUN_TIMEOUT_MS = previous;
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+});
+
+class InstantAdapter implements HarnessAdapter {
+  readonly id = "stepcode" as const;
+  readonly name = "instant";
+  readonly setModels: HarnessInput[] = [];
+
+  async startSession(): Promise<HarnessSessionHandle> {
+    return new InstantSession(this.setModels);
+  }
+
+  async healthCheck(): Promise<{ ok: boolean; version: string }> {
+    return { ok: true, version: "instant-1" };
+  }
+}
+
+class InstantSession implements HarnessSessionHandle {
+  readonly id = "instant-1";
+  private readonly listeners = new Set<(event: HarnessEvent) => void>();
+
+  constructor(private readonly setModels: HarnessInput[]) {}
+
+  send(input: HarnessInput): Promise<void> {
+    if (input.type === "set_model") {
+      this.setModels.push(input);
+      return Promise.resolve();
+    }
+    if (input.type !== "prompt") return Promise.resolve();
+    for (const listener of this.listeners) listener({ type: "assistant_message", text: "done" });
+    for (const listener of this.listeners) listener({ type: "settled" });
+    return Promise.resolve();
+  }
+
+  subscribe(listener: (event: HarnessEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  async close(): Promise<void> {
+    this.listeners.clear();
+  }
+}
+
+class SilentAdapter implements HarnessAdapter {
+  readonly id = "stepcode" as const;
+  readonly name = "silent";
+
+  async startSession(): Promise<HarnessSessionHandle> {
+    return {
+      id: "silent-1",
+      send: () => Promise.resolve(),
+      subscribe: () => () => undefined,
+      close: () => Promise.resolve(),
+    };
+  }
+
+  async healthCheck(): Promise<{ ok: boolean; version: string }> {
+    return { ok: true, version: "silent-1" };
+  }
+}

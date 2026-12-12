@@ -58,6 +58,7 @@ const eventVerbs: Record<string, string> = {
   "canvas.node_started": "开始运行",
   "canvas.node_progress": "有新进展",
   "canvas.node_renamed": "已修改标题",
+  "canvas.node_model_changed": "已切换模型",
   "canvas.node_archived": "已归档",
   "canvas.node_restored": "已恢复",
 };

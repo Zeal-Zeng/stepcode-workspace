@@ -37,6 +37,7 @@ export type WorkspaceEventType =
   | "canvas.node_failed"
   | "canvas.node_stopped"
   | "canvas.node_renamed"
+  | "canvas.node_model_changed"
   | "canvas.node_archived"
   | "canvas.node_restored";
 

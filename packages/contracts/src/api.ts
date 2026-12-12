@@ -4,6 +4,7 @@ import type {
   ExternalSessionProvider,
   ExternalSessionSummary,
   Id,
+  ModelInfo,
   WorkspacePolicy,
   WorkspaceStatus,
   WorkspaceView,
@@ -80,6 +81,10 @@ export interface ImportExternalSessionsInput {
 
 export interface RenameCanvasNodeInput {
   title: string;
+}
+
+export interface ModelsResponse {
+  models: ModelInfo[];
 }
 
 export interface ImportExternalSessionsResponse {

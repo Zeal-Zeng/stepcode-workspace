@@ -78,6 +78,10 @@ describe("RPC serialization and startup", () => {
       .toBe('{"type":"prompt","message":"a\\u2028b\\u2029c","id":"req-1"}\n');
     expect(buildRpcArgs({ ...startOptions, model: "provider/model", args: ["-e", "/tmp/ext.ts"] }))
       .toEqual(["--mode", "rpc", "--include-live-events", "--cwd", "/tmp/workspace", "--model", "provider/model", "-e", "/tmp/ext.ts"]);
+    expect(buildRpcArgs({ ...startOptions, model: "legacy-model", modelRef: { provider: "step", modelId: "step-3.7-flash" } }))
+      .toEqual(["--mode", "rpc", "--include-live-events", "--cwd", "/tmp/workspace", "--provider", "step", "--model", "step-3.7-flash"]);
+    expect(buildRpcArgs({ ...startOptions, modelRef: { provider: "openai", modelId: "gpt-5.1" } }))
+      .toEqual(["--mode", "rpc", "--include-live-events", "--cwd", "/tmp/workspace", "--provider", "openai", "--model", "gpt-5.1"]);
   });
 
   it("spawns the RPC command with merged environment and child isolation flags", async () => {

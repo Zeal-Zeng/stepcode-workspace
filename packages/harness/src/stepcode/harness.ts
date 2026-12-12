@@ -47,9 +47,14 @@ export class StepCodeHarnessSession implements HarnessSessionHandle {
   }
 
   send(input: HarnessInput): Promise<void> {
-    return input.type === "prompt"
-      ? this.session.send({ type: "prompt", message: input.text })
-      : this.session.send({ type: "abort" });
+    switch (input.type) {
+      case "prompt":
+        return this.session.send({ type: "prompt", message: input.text });
+      case "abort":
+        return this.session.send({ type: "abort" });
+      case "set_model":
+        return this.session.send({ type: "set_model", provider: input.provider, modelId: input.modelId });
+    }
   }
 
   subscribe(listener: (event: HarnessEvent) => void): () => void {

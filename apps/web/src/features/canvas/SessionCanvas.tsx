@@ -4,7 +4,7 @@ import {
 } from "@xyflow/react";
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { CanvasNode } from "@step-workspace/contracts";
-import { externalProviderLabels, formatRelative, isActive, sessionStatusLabels } from "../../shared/labels";
+import { externalProviderLabels, formatRelative, sessionStatusLabels } from "../../shared/labels";
 import { buildSessionGraph, type SessionFlowNode } from "./sessionCanvasModel";
 
 interface CanvasActions {
@@ -33,12 +33,12 @@ const SessionNode = memo(function SessionNode({ data, selected }: NodeProps<Sess
       <strong className="session-node-title">{node.title}</strong>
       <p className={node.error ? "session-node-preview is-error" : "session-node-preview"}>{preview}</p>
       <div className="session-node-foot">
-        <span>{turns} 轮对话{childCount ? ` · ${childCount} 个子会话` : ""}</span>
+        <span>{node.modelId ? `${node.modelId} · ` : ""}{turns} 轮对话{childCount ? ` · ${childCount} 个子会话` : ""}</span>
         <button
           type="button"
           className="node-child-btn nodrag"
-          disabled={archived || isActive(node.status)}
-          title={archived ? "恢复后可派生子会话" : isActive(node.status) ? "运行结束后可派生子会话" : "从这里派生子会话"}
+          disabled={archived}
+          title={archived ? "恢复后可派生子会话" : "从这里派生子会话"}
           onClick={(event) => { event.stopPropagation(); onChild(node); }}
         >＋ 子会话</button>
       </div>

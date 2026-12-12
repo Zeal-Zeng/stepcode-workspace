@@ -119,6 +119,38 @@ STEP_DISABLE_CRON=1
 STEP_DISABLE_GOAL=1
 ```
 
+二进制要求：必须是支持 `--mode rpc --include-live-events --cwd` 的 StepCode Agent
+（本机为 `~/.stepcode/bin/step`）。`~/.local/bin/step` 是另一条产品线的 CLI，
+不认识这两个参数，用它启动会立刻退出并表现为
+`Session failed: {"reason":"stdout_closed"}`。`step-workspace-api.service` 中
+`STEPCODE_BINARY` 必须指向前者；未设置时后端默认解析 `~/.stepcode/bin/step`。
+
+### 3.3 模型选择
+
+可用模型由 `step --list-models` 提供（RPC 没有 `list_models` 命令），后端缓存 60 秒。
+列表包含引擎已配置的全部 provider（内置 `step` 以及 `~/.stepcode/models.json` 里的自定义
+provider）；每个模型以 `{provider, id}` 表示，UI 按 provider 分组展示：
+
+```text
+GET /api/models -> { models: [{ provider, id, contextWindow?, maxTokens?, thinking?, images? }] }
+```
+
+- 新建会话：`POST /api/workspaces/:id/nodes` 可带
+  `{"model":{"provider":"step","modelId":"step-3.5-flash"}}`；子会话默认继承父会话的
+  provider/modelId，显式传入时覆盖。
+- 会话启动：provider 与 model 分别以 `--provider <provider> --model <modelId>` 传给
+  StepCode 进程；未选择时只用引擎默认。
+- 运行中/结束后切换：`POST /api/workspaces/:id/nodes/:nodeId/model`，请求体同上。
+  有 live session 时下发 `{"type":"set_model","provider":...,"modelId":...}`（异步生效，
+  下一轮 prompt 使用新模型），同时把选择持久化到节点；运行中（`starting`/`running`）
+  与已归档节点返回 409，需等本轮结束或先恢复。
+- 恢复引擎默认：`DELETE /api/workspaces/:id/nodes/:nodeId/model`。清空节点上的模型并
+  关闭 live session，下一轮按引擎默认模型重启进程，历史消息通过节点记录回放。
+- 校验：当模型目录可用时，同一 provider 下不存在的 `modelId` 直接返回 400
+  `Unknown model ...`；目录不可用或 provider 不在目录中（如非 StepCode 引擎）不阻塞。
+- 进程重启后 live session 消失，下一轮会按节点持久化的模型重新拉起进程。
+- thinking 等级只能在启动时通过 CLI 参数指定，当前不支持热切换。
+
 ## 4. 进程生命周期
 
 ### 4.1 启动
@@ -332,7 +364,20 @@ echo $! > .tmp/web.pid
 
 `vite preview` 通过 `apps/web/vite.config.ts` 中的 `preview.proxy` 将 `/api` 和 `/ws` 转发到 `127.0.0.1:8787`，因此浏览器只需访问 Web 端口。
 
-### 12.3 访问
+### 12.3 子路径部署（workspace 网关反代）
+
+线上入口是 `https://platform.shaipower.com/kapi/workspace.kubebrain.io/<project>/<workspace>/step-workspace/`：网关把该前缀重写成 `//step-workspace/...` 后转发到容器 `:8000`（nginx → `:4173`）。因此前端必须带基础路径构建，否则 `index.html` 引用根绝对路径 `/assets/...`，网关不认这个地址，页面白屏：
+
+```bash
+cd apps/web
+export VITE_BASE_PATH=/kapi/workspace.kubebrain.io/<project>/<workspace>/step-workspace/
+./node_modules/.bin/vite build
+./node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort
+```
+
+`vite build` 把该值写进 `index.html` 与静态资源 URL，`vite preview` 用同一值决定静态目录前缀，两者必须一致。API 与 WebSocket 地址经 `import.meta.env.BASE_URL` 派生（`apps/web/src/shared/basePath.ts`），业务代码不要写死 `/api`、`/ws`。
+
+### 12.4 访问
 
 当前服务不暴露公网。在本机建立 SSH 隧道：
 
@@ -349,7 +394,7 @@ curl http://127.0.0.1:8787/api/workspaces
 curl http://127.0.0.1:4173/api/workspaces
 ```
 
-### 12.4 停止与日志
+### 12.5 停止与日志
 
 ```bash
 cd ~/step-workspace
@@ -358,7 +403,7 @@ kill "$(cat .tmp/server.pid)" "$(cat .tmp/web.pid)"
 
 日志位于 `.tmp/server.log` 和 `.tmp/web.log`。Workspace 数据保存在远端 `~/.step-workspace/workspaces.json`。
 
-### 12.5 StepCode 前置条件
+### 12.6 StepCode 前置条件
 
 远端 `step` 安装在 `~/.stepcode/bin/step`，但 API 进程的 `PATH` 不一定包含该目录。API 会按以下顺序解析：
 

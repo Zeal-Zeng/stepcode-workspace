@@ -1,16 +1,31 @@
 # Step Workspace
 
+[中文](README.md) | [English](README.en.md)
+
 Step Workspace 是一个与 StepCode 解耦的 Agent-native 会话画布。
 
 一个节点就是一个 Session。你可以新建根会话，也可以从任意会话手动或自动派生子会话；子会话会自动 handoff 父节点的关键上下文。
 
-默认产品不再自动构建 Workflow，也不要求用户等待复杂任务图生成。
+## 为什么需要 Step Workspace
+
+**复杂任务对单个 Agent 的上下文压力很大。** 当对话、工具输出和中间结果不断累积，关键约束容易被淹没，Agent 更容易遗忘目标、重复探索、扩大错误，整体效果会明显下降。
+
+Step Workspace 通过会话树把复杂任务自动拆解为多个聚焦的子任务：
+
+- **自动拆解任务**：主 Agent 识别独立工作后，直接派生子会话，不需要用户手动整理任务图。
+- **控制上下文长度**：每个子会话只接收完成任务所需的上下文与父会话进展快照，避免无限堆叠历史。
+- **让工作更顺畅**：子任务独立推进、结果自动回传，主 Agent 可以专注于决策、整合和验收。
+- **保留关键进展**：父子会话通过 handoff 摘要连接，既减少冗余，也降低上下文丢失风险。
+- **随时人工介入**：可以在画布上查看、停止、归档、追问或手动派生会话。
+
+默认产品不再自动构建 Workflow，也不要求用户等待复杂任务图生成；复杂任务由 Agent 在执行过程中按需拆解。
 
 ## 产品边界
 
-- **StepCode**：Agent 执行引擎，负责模型调用、会话、工具、权限和会话持久化。
-- **Step Workspace**：Workspace Host，负责目标、任务图、上下文编排、产物、依赖、人工输入和 Web 画布。
-- **Main Agent**：Workspace 的控制会话，负责规划、派发、监控、重规划和验收。
+- **StepCode / OpenCode**：Agent 执行引擎，负责模型调用、会话、工具、权限和会话持久化。
+- **Step Workspace**：Workspace Host，负责会话树、上下文编排、画布位置、归档、标签和实时状态投影。
+- **Main Agent**：Workspace 的控制会话，负责规划、派发、监控、重规划和验收；Courier 等编排器仍负责多 Agent 调度。
+- **OpenCode V2 插件**：通过 Plugin RPC 暴露 Workspace 能力，Desktop 侧栏与 Web 画布共享同一份插件状态。
 
 ## 文档
 
@@ -25,6 +40,7 @@ Step Workspace 是一个与 StepCode 解耦的 Agent-native 会话画布。
 - [前端技术方案](docs/FRONTEND.md)
 - [部署与运维](docs/DEPLOYMENT.md)
 - [实施计划](docs/IMPLEMENTATION_PLAN.md)
+- [验证记录](docs/VERIFICATION.md)
 - [Agent 项目指南](AGENTS.md)
 
 ### 架构决策记录
@@ -41,8 +57,8 @@ Step Workspace 是一个与 StepCode 解耦的 Agent-native 会话画布。
 需要 Node.js `>=22.19.0` 和 pnpm `9.15.9`。
 
 ```bash
-pnpm install --ignore-scripts
-pnpm dev
+corepack pnpm install --ignore-scripts
+corepack pnpm dev
 ```
 
 - Web 画布：http://localhost:5173
@@ -63,23 +79,64 @@ WORKSPACE_AGENT_MODE=simulated     # 旧 Workflow 模拟器，仅测试使用
 
 默认操作流程：创建 Workspace → 新建会话 → 查看结果 → 按需新建子会话。
 
+## OpenCode V2 插件模式
+
+该模式把 Step Workspace 直接接入 OpenCode 2.5.0：OpenCode Session 是会话与执行状态的权威来源，插件只保存 Workspace 元数据、画布位置、归档和事件历史。Web 与 Desktop 共用插件 RPC，不直接读取 `opencode.db`，也不重复实现 Agent Loop。
+
+### 启动
+
+```bash
+corepack pnpm install --ignore-scripts
+corepack pnpm build
+
+# 本机 8787 已被旧服务占用时使用 8788；一般情况下可省略 PORT。
+PORT=8788 WORKSPACE_BACKEND=opencode corepack pnpm --filter @step-workspace/server start
+```
+
+- Web 画布：http://127.0.0.1:8788
+- Workspace BFF：`http://127.0.0.1:8788/api/*`
+- WebSocket：`ws://127.0.0.1:8788/ws`
+- OpenCode Plugin RPC：`step-workspace.*`
+
+在全局 `~/.config/opencode/opencode.json` 的 `plugins` 中追加本地插件，保留已有插件和凭据配置：
+
+```json
+{
+  "package": "/home/developer/step-workspace/packages/opencode-plugin",
+  "options": {
+    "workspaceUrl": "http://127.0.0.1:8788"
+  }
+}
+```
+
+配置保存后 OpenCode 会热加载插件；GUI bundle 变更也会自动重载 Desktop 插件。服务端代码变更较多时，在 OpenCode 中执行 `/reload`，不需要重启服务。
+
+### Desktop 入口
+
+- 命令面板执行 **Open Step Workspace**。
+- 在任意 Session 的侧栏 **+** 菜单打开 **Step Workspace**。
+- 侧栏展示当前项目的 Workspace、完整 Session 树、运行状态和消息摘要；点击节点打开原生 OpenCode Session。
+- 侧栏可内嵌完整 Web 工作台，也可在系统浏览器打开。
+
+插件模式使用 OpenCode 原生权限确认。BFF 持有服务发现与 Basic Auth 信息，浏览器只访问本地 BFF。Workspace 插件状态保存在 OpenCode Plugin Storage 中；原生 Session 历史通过 `client.message.list({ sessionID })` 读取。
+
 会话标题：在 Inspector 中点击标题旁的 ✎ 或双击标题即可手动修改（Enter 保存，Esc 取消）。新会话首个回合完成后，Agent 返回的 `title` 会自动替换默认的提示词标题；手动改名优先，导入会话保留来源标题。
 
-Workspace、会话节点和事件会持久化到：
+独立 Host 模式下，Workspace、会话节点和事件会持久化到：
 
 ```text
 ~/.step-workspace/workspaces.json
 ```
 
-后端重启后会自动恢复。StepCode 子进程本身不跨重启保活；恢复后继续聊天会基于节点历史重新建立会话。
+后端重启后会自动恢复。StepCode 子进程本身不跨重启保活；恢复后继续聊天会基于节点历史重新建立会话。OpenCode 插件模式改用 OpenCode Plugin Storage，原生 Session 由 OpenCode 持久化。
 
 常用命令：
 
 ```bash
-pnpm check        # 类型检查、测试、构建
-pnpm typecheck    # 全仓库类型检查
-pnpm test         # 全仓库测试
-pnpm build        # 全仓库构建
+corepack pnpm check        # 类型检查、测试、构建
+corepack pnpm typecheck    # 全仓库类型检查
+corepack pnpm test         # 全仓库测试
+corepack pnpm build        # 全仓库构建
 ```
 
 ## 日志与排查
@@ -87,8 +144,8 @@ pnpm build        # 全仓库构建
 前台启动会直接输出日志。需要落盘时使用：
 
 ```bash
-pnpm --filter @step-workspace/server dev:logged
-pnpm --filter @step-workspace/web dev:logged
+corepack pnpm --filter @step-workspace/server dev:logged
+corepack pnpm --filter @step-workspace/web dev:logged
 ```
 
 日志文件：
@@ -132,16 +189,21 @@ Demo 仅使用本地模拟数据，不连接真实 StepCode、模型、账号或
 
 - `packages/contracts`：共享领域类型、Event 和 API 契约
 - `packages/harness`：执行引擎适配层。StepCode 走 RPC/JSONL，OpenCode 走 HTTP + SSE，上层只消费归一化事件
-- `apps/server`：Fastify REST/WebSocket、内存 Workspace 仓库、会话树运行时、父子 Session handoff、Agent 自动派生
+- `packages/opencode-plugin`：OpenCode V2 Server/GUI/RPC 插件、Workspace Storage、Session 树运行时、Desktop 侧栏与内嵌视图
+- `apps/server`：Fastify REST/WebSocket BFF、Workspace 仓库、会话树运行时、父子 Session handoff、Agent 自动派生
 - `apps/web`：React + React Flow 会话画布、新建根/子会话、节点 Inspector 和实时事件同步
 - 引擎选择：`WORKSPACE_HARNESS=stepcode|opencode`（默认 `stepcode`）；OpenCode 另需 `OPENCODE_SERVER_URL`、可选 `OPENCODE_MODEL`、`OPENCODE_PERMISSION_MODE=allow|deny`
+- OpenCode 插件模式：`WORKSPACE_BACKEND=opencode`，通过 `step-workspace.*` RPC 访问原生 Session
 - 会话树自动派生与手动子会话已通过回归测试
 - 会话标题支持手动重命名和 Agent 自动总结，手动标题不会被覆盖
-- 真实 StepCode 根会话和手动子会话已通过浏览器联调
+- 真实 OpenCode RPC、消息历史、事件回放、BFF、WebSocket 和 Web 画布已通过联调
+- Desktop 侧栏已实现 Workspace 选择、Session 树、实时状态、原生 Session 跳转和 Web 内嵌
 
 当前限制：
 
-- Workspace 元数据已持久化到本地 JSON；StepCode Session 进程不跨重启保活。
-- 真实 Agent 会使用本机 StepCode 凭据并消耗模型 Token。
+- 独立 Host 模式把 Workspace 元数据持久化到本地 JSON；插件模式使用 OpenCode Plugin Storage。
+- 原生 Session 由 OpenCode 持久化；插件不直接读写 `opencode.db`。
+- 真实 Agent 会使用本机 OpenCode / StepCode 凭据并消耗模型 Token。
+- 插件模式暂不支持导入 Claude Code 会话；独立 Host 模式仍支持双来源导入。
 - 尚未实现 SQLite/PostgreSQL 持久化、完整预算调度和多人协作。
-- Web 构建有约 501 kB 主 chunk 警告，不影响运行。
+- Web 构建有约 508 kB 主 chunk 警告，不影响运行。

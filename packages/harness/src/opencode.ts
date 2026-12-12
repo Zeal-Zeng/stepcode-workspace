@@ -61,6 +61,9 @@ export class OpenCodeAdapter implements HarnessAdapter {
     if (typeof created !== "object" || created === null || !("id" in created) || typeof created.id !== "string") {
       throw new Error("OpenCode did not return a session id");
     }
+    const model = options.modelRef
+      ? { providerID: options.modelRef.provider, modelID: options.modelRef.modelId }
+      : this.model;
     const session = new OpenCodeSession({
       sessionId: created.id,
       cwd: options.cwd,
@@ -68,7 +71,7 @@ export class OpenCodeAdapter implements HarnessAdapter {
       fetchImpl: this.fetchImpl,
       requestTimeoutMs: this.requestTimeoutMs,
       permissionMode: this.permissionMode,
-      ...(this.model ? { model: this.model } : {}),
+      ...(model ? { model } : {}),
     });
     session.openStream();
     return session;
@@ -116,7 +119,16 @@ class OpenCodeSession implements HarnessSessionHandle {
   }
 
   send(input: HarnessInput): Promise<void> {
-    return input.type === "abort" ? this.abort() : this.prompt(input.text);
+    switch (input.type) {
+      case "abort":
+        return this.abort();
+      case "set_model":
+        // Sent per prompt (`body.model`), so switching takes effect on the next turn.
+        this.options.model = { providerID: input.provider, modelID: input.modelId };
+        return Promise.resolve();
+      case "prompt":
+        return this.prompt(input.text);
+    }
   }
 
   subscribe(listener: (event: HarnessEvent) => void): () => void {

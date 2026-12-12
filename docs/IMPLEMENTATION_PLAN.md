@@ -3,8 +3,10 @@
 | 项目 | 内容 |
 | --- | --- |
 | 状态 | Draft v0.1 |
-| 更新日期 | 2026-11-30 |
-| 目标 | 将 PRD 和技术设计落地为可运行的 Workspace Host 与 Web 画布 |
+| 更新日期 | 2026-12-12 |
+| 目标 | 将 PRD 和技术设计落地为可运行的 Workspace Host、Web 画布与 OpenCode Desktop 插件 |
+
+> **当前进度**：P0 会话树与管理能力已落地，并完成 OpenCode V2 Server/GUI/RPC 插件接入。真实 RPC、消息历史、事件回放、BFF、WebSocket 和 Web 画布已联调；Desktop 侧栏与内嵌入口已完成构建。后续工作以多人协作、持久化增强和复杂编排为主。
 
 ## 1. 实施原则
 

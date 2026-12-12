@@ -4,12 +4,14 @@
 | --- | --- |
 | 产品代号 | Step Workspace |
 | 文档状态 | Draft v0.1 |
-| 更新日期 | 2026-11-30 |
-| 产品形态 | Web 端 Agent-native Workspace |
+| 更新日期 | 2026-12-12 |
+| 产品形态 | Web 会话画布 + OpenCode Desktop 插件 |
 | 目标读者 | 产品、设计、架构、前端、后端、Agent 运行时工程师 |
-| 核心依赖 | StepCode 的 RPC / SDK / Session 能力 |
+| 核心依赖 | OpenCode V2 Plugin / RPC / Session，兼容 StepCode Harness |
 
 > **当前产品方向（2026-12-01）**：默认产品已简化为会话树画布，详见 [SESSION_CANVAS.md](SESSION_CANVAS.md)。本文后续的 Workflow、Task Graph、自动规划章节保留为历史设计和扩展能力，不再是默认交互。
+
+> **OpenCode 插件形态（2026-12-12）**：P0 已落地为 OpenCode V2 插件。OpenCode Session 是会话与执行状态的权威来源；插件通过 `step-workspace.*` RPC 提供 Workspace、Session 树、归档、重命名、历史和事件能力。Web 通过本地 Fastify BFF 访问 RPC，Desktop 通过 GUI Plugin 提供侧栏、原生 Session 跳转和 `WebContentsView` 内嵌入口。插件不直接读取 `opencode.db`，不重复实现 Agent Loop，权限确认沿用 OpenCode 原生流程。
 
 ## 1. 背景
 
@@ -1149,7 +1151,6 @@ Event 是追加式事实，不被后续状态覆盖。
 - budget.threshold_reached
 
 ### 22.3 Harness 契约
-
 Workspace 通过 `@step-workspace/harness` 访问执行引擎。一个部署可注册多个引擎，注册顺序的第一位是新会话的默认引擎。
 
 ```text

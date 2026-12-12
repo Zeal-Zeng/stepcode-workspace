@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { CanvasNode, CreateWorkspaceInput } from "@step-workspace/contracts";
+import type { CanvasNode, CreateWorkspaceInput, ModelInfo, ModelRef } from "@step-workspace/contracts";
 import { useWorkspace } from "../state/workspace";
 import { describeEvent } from "../state/events";
 import { connectionLabels, formatTime, isActive, workspaceStatusLabels } from "../shared/labels";
@@ -21,6 +21,15 @@ export function App() {
   const [sessionModal, setSessionModal] = useState<{ parent: CanvasNode | null } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    workspace.listModels().then((result) => {
+      if (active) setModels(result);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [workspace.listModels]);
 
   useEffect(() => {
     setSelectedNodeId(null);
@@ -69,8 +78,8 @@ export function App() {
     }
   };
 
-  const createSession = async (prompt: string) => {
-    const node = await workspace.createNode(prompt, sessionModal?.parent?.id);
+  const createSession = async (prompt: string, model?: ModelRef) => {
+    const node = await workspace.createNode(prompt, sessionModal?.parent?.id, model);
     if (!node) return;
     setSelectedNodeId(node.id);
     setSessionModal(null);
@@ -172,6 +181,7 @@ export function App() {
       <SessionInspector
         node={selectedNode}
         nodes={nodes}
+        models={models}
         pending={pending}
         open={inspectorOpen}
         onClose={clearSelection}
@@ -181,13 +191,16 @@ export function App() {
         onSelect={setSelectedNodeId}
         onSend={(node, message) => workspace.sendNodeMessage(node.id, message)}
         onRename={(node, title) => workspace.renameNode(node.id, title)}
+        onSetModel={(node, model) => workspace.setNodeModel(node.id, model)}
+        onClearModel={(node) => workspace.clearNodeModel(node.id)}
       />
 
       {sessionModal && (
         <NewSessionModal
           parent={sessionModal.parent}
           pending={pending}
-          onCreate={(prompt) => void createSession(prompt)}
+          loadModels={workspace.listModels}
+          onCreate={(prompt, model) => void createSession(prompt, model)}
           onClose={() => setSessionModal(null)}
         />
       )}
