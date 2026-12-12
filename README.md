@@ -79,6 +79,8 @@ WORKSPACE_AGENT_MODE=simulated     # 旧 Workflow 模拟器，仅测试使用
 
 默认操作流程：创建 Workspace → 新建会话 → 查看结果 → 按需新建子会话。
 
+新建会话时可以在 **StepCode / OpenCode** 之间选择执行引擎；子会话默认继承父会话引擎，也可手动切换。独立 Host 模式通过 OpenCode V2 API 导入历史会话并保留原生 `sessionId`，继续对话时重新附着原会话，不会新建替代会话或重复注入已由 OpenCode 保存的历史。OpenCode 插件模式仅提供 OpenCode 引擎，并直接使用原生 Session 续聊。
+
 ## OpenCode V2 插件模式
 
 该模式把 Step Workspace 直接接入 OpenCode 2.5.0：OpenCode Session 是会话与执行状态的权威来源，插件只保存 Workspace 元数据、画布位置、归档和事件历史。Web 与 Desktop 共用插件 RPC，不直接读取 `opencode.db`，也不重复实现 Agent Loop。
@@ -120,7 +122,7 @@ PORT=8788 WORKSPACE_BACKEND=opencode corepack pnpm --filter @step-workspace/serv
 
 插件模式使用 OpenCode 原生权限确认。BFF 持有服务发现与 Basic Auth 信息，浏览器只访问本地 BFF。Workspace 插件状态保存在 OpenCode Plugin Storage 中；原生 Session 历史通过 `client.message.list({ sessionID })` 读取。
 
-独立 Host 模式下，StepCode 的 `confirm`、`select`、`input`、`editor` 对话框会显示在 Web 和 Desktop 内嵌工作台的审批卡片中；用户明确选择后才会把应答发回引擎。超时、取消或停止会话默认拒绝，不会自动允许高风险操作。超时时间由 `WORKSPACE_APPROVAL_TIMEOUT_MS` 控制，默认 5 分钟。OpenCode 权限确认仍沿用 OpenCode 原生流程。
+独立 Host 模式下，StepCode 的 `confirm`、`select`、`input`、`editor` 对话框会显示在 Web 和 Desktop 内嵌工作台的审批卡片中；用户明确选择后才会把应答发回引擎。超时、取消或停止会话默认拒绝，不会自动允许高风险操作。超时时间由 `WORKSPACE_APPROVAL_TIMEOUT_MS` 控制，默认 5 分钟。Desktop 插件模式的 OpenCode 权限确认沿用 OpenCode 原生流程；独立 Host 的 OpenCode 权限请求默认拒绝，只有显式设置 `OPENCODE_PERMISSION_MODE=allow` 才会自动允许。
 
 会话标题：在 Inspector 中点击标题旁的 ✎ 或双击标题即可手动修改（Enter 保存，Esc 取消）。新会话首个回合完成后，Agent 返回的 `title` 会自动替换默认的提示词标题；手动改名优先，导入会话保留来源标题。
 
@@ -196,7 +198,7 @@ Demo 仅使用本地模拟数据，不连接真实 StepCode、模型、账号或
 - `apps/web`：React + React Flow 会话画布、新建根/子会话、节点 Inspector、工具调用明细、审批卡片和实时事件同步
 - StepCode 审批：`extension_ui_request/response` 桥接、Web/Desktop 应答、超时默认拒绝
 - 独立 Host 持久化：SQLite WAL 增量事件写入、周期快照和旧 JSON 自动迁移
-- 引擎选择：`WORKSPACE_HARNESS=stepcode|opencode`（默认 `stepcode`）；OpenCode 另需 `OPENCODE_SERVER_URL`、可选 `OPENCODE_MODEL`、`OPENCODE_PERMISSION_MODE=allow|deny`
+- 引擎选择：`WORKSPACE_HARNESS=stepcode|opencode`（默认 `stepcode`）；OpenCode 另需 `OPENCODE_SERVER_URL`、可选 `OPENCODE_MODEL`、`OPENCODE_PERMISSION_MODE=allow|deny`（默认 `deny`）；密码保护的服务可配 `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD`
 - OpenCode 插件模式：`WORKSPACE_BACKEND=opencode`，通过 `step-workspace.*` RPC 访问原生 Session
 - 会话树自动派生与手动子会话已通过回归测试
 - 会话标题支持手动重命名和 Agent 自动总结，手动标题不会被覆盖

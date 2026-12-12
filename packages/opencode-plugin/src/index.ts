@@ -114,6 +114,7 @@ export default Plugin.define({
         workspaceId: input.workspaceId,
         prompt: input.prompt,
         ...(input.parentNodeId ? { parentNodeId: input.parentNodeId } : {}),
+        ...(input.harness ? { harness: input.harness } : {}),
       })),
       sendNodeMessage: (input, call) => execute(call, () => runtime.sendNodeMessage(input)),
       stopNode: (input, call) => execute(call, () => runtime.stopNode(input)),

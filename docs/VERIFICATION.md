@@ -21,14 +21,14 @@ corepack pnpm check
 结果：**通过**。
 
 - 类型检查：`contracts`、`harness`、`opencode-plugin`、`server`、`web` 全部通过。
-- 测试：134 个全部通过。
-  - Web：30
-  - Harness：39
-  - OpenCode Plugin：11
-  - Server：54
+- 测试：154 个全部通过。
+  - Web：33
+  - Harness：45
+  - OpenCode Plugin：12
+  - Server：64
 - 构建：
-  - Web：`dist/assets/index-B9gsXLQi.js`，515.23 kB
-  - Desktop GUI：`packages/opencode-plugin/dist/gui-experimental.cjs`，109.17 kB
+  - Web：`dist/assets/index-BWqiq8rf.js`，516.25 kB
+  - Desktop GUI：`packages/opencode-plugin/dist/gui-experimental.cjs`，109.20 kB
   - Server / Contracts / Harness：TypeScript 构建通过
 
 非阻塞警告：
@@ -167,3 +167,32 @@ corepack pnpm exec tsx .tmp/verify-bff-ws.ts
 - `GET /api/workspaces` 返回 200；目标 Workspace 在迁移后和重启后均恢复为 3 个画布节点、37 个事件。
 - Web 入口与新构建 `index-B9gsXLQi.js` 均返回 200。
 - 修复提交 `64fbdf3` 已推送到 `feat/opencode-workspace-integration`。
+
+## 9. 新建会话引擎选择与 OpenCode 导入续聊
+
+本次补齐独立 Host 的引擎选择与原生会话续聊链路：
+
+- `NewSessionModal` 新增执行引擎选择；根会话可选 StepCode / OpenCode，子会话默认继承父会话引擎。
+- `POST /api/workspaces/:id/nodes` 新增可选 `harness` 字段，运行时在创建节点前校验引擎是否已配置。
+- 新增 `GET /api/harnesses`；独立 Host 返回已配置引擎，Desktop 插件 BFF 仅返回 OpenCode。
+- OpenCode Adapter 新增 `resumeSessionId`：通过 V2 `GET /api/session/:id` 校验并附着已有原生 Session，不再调用创建会话接口；原生 Session 不存在时直接报错，不静默新建替代会话。
+- Adapter 的创建、prompt、模型切换、中止、权限回复和 SSE 事件映射全部对齐 OpenCode 2.5.0 的 `/api/session`、`/api/session/{id}/prompt`、`/api/session/{id}/model`、`/api/session/{id}/interrupt`、`/api/session/{id}/permission/{requestID}/reply` 与 `/api/event`。
+- 导入 OpenCode 会话时保存 `origin.sessionId` 到 `harnessSessionId`；旧数据缺少该字段时从 `origin` 回退。
+- 续聊重新建立 Harness 句柄时，OpenCode 使用原生 Session ID 恢复且不重复注入已保存历史；StepCode 仍按节点历史重建上下文。
+- 独立 Host 配置 `OPENCODE_SERVER_URL` 时，历史列表与读取改走 OpenCode V2 API，避免依赖 2.5.0 已变化的私有 SQLite Schema；旧只读 SQLite 快照仅作为 API 不可用时的兼容回退。
+- 创建与模型切换请求按 V2 `Model.Ref` 契约发送 `{ providerID, id }`；密码保护的服务可统一配置 `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD`。
+
+回归覆盖：
+
+- 新建根会话指定 OpenCode、子会话继承引擎、切换引擎时不继承另一引擎的模型、未配置引擎返回 HTTP 400。
+- OpenCode 恢复已有 Session、缺失 Session 快速失败、恢复后 prompt 仍发送到原 Session。
+- 导入 OpenCode 节点保存原生 ID，续聊传入 `resumeSessionId` 且不重放历史。
+- 旧 OpenCode 导入数据从 `origin.sessionId` 恢复。
+- Desktop 插件 RPC / BFF 接受 `harness: "opencode"`，拒绝 StepCode。
+- Web API 客户端与新建会话弹窗回归。
+- 使用本机 OpenCode 2.5.0 Service 做真实 Adapter 冒烟：新建 Session、接收 SSE 文本与完成事件、关闭句柄后按同一 Session ID 恢复并继续对话均通过；探针 Session 已删除。
+- 使用临时 Workspace 数据文件完成真实导入续聊：V2 API 列出并读取原生历史，导入节点保留原 `sessionId`，续聊后同一 Session 中同时存在种子回复与续聊回复；临时数据和探针 Session 已清理。
+- 真实模型切换与中止：Session 从 `opencode/muse-ember-1.1-free` 切换到 `opencode/flint-v1.1-free`，关闭并恢复后仍保持新模型；长任务中止后同一 Session 能立即继续完成后续回合。探针 Session 已删除。
+- OpenCode 权限请求默认拒绝；仅显式 `OPENCODE_PERMISSION_MODE=allow` 时自动允许，Desktop 插件模式仍使用原生权限确认。
+
+再次执行 `corepack pnpm check`，类型检查、154 个测试和全部构建通过。

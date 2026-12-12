@@ -8,6 +8,7 @@ import type {
   HumanInputAnswerInput,
   HumanInputOption,
   HumanInputRequest,
+  HarnessId,
   Id,
   ModelRef,
   WorkspaceView,
@@ -98,7 +99,7 @@ export class SimpleSessionRuntime {
     }
   }
 
-  createNode(workspaceId: Id, prompt: string, parentNodeId?: Id, model?: ModelRef): CanvasNode {
+  createNode(workspaceId: Id, prompt: string, parentNodeId?: Id, model?: ModelRef, harness?: HarnessId): CanvasNode {
     const view = this.repository.getView(workspaceId);
     const cleanPrompt = prompt.trim();
     if (!cleanPrompt) throw invalidInput("Prompt is required");
@@ -111,9 +112,15 @@ export class SimpleSessionRuntime {
     if (parentNodeId && !parent) throw notFound("Parent session not found");
     if (parent?.archivedAt) throw conflict("Restore the archived parent session before deriving a child");
 
-    // Children inherit the parent's model unless the caller overrides it.
-    const inherited = parent ? modelRefOf(parent) : undefined;
+    // Children inherit the parent's engine and model unless the caller overrides them.
+    const selectedHarness = harness ?? parent?.harness ?? this.harnesses.default.id;
+    const inherited = parent?.harness === selectedHarness ? modelRefOf(parent) : undefined;
     const selected = model ?? inherited;
+    try {
+      this.harnesses.get(selectedHarness);
+    } catch (error) {
+      throw invalidInput(error instanceof Error ? error.message : String(error));
+    }
 
     const now = new Date().toISOString();
     const node: CanvasNode = {
@@ -124,7 +131,7 @@ export class SimpleSessionRuntime {
       titleSource: "prompt",
       prompt: cleanPrompt,
       status: "starting",
-      harness: parent?.harness ?? this.harnesses.default.id,
+      harness: selectedHarness,
       ...(selected ? { modelProvider: selected.provider, modelId: selected.modelId } : {}),
       harnessSessionId: null,
       summary: "",
@@ -171,7 +178,7 @@ export class SimpleSessionRuntime {
         prompt: input.prompt || title,
         status: "completed",
         harness: input.origin.provider === "opencode" ? "opencode" : "stepcode",
-        harnessSessionId: null,
+        harnessSessionId: input.origin.provider === "opencode" ? input.origin.sessionId : null,
         summary: input.summary,
         handoffSummary: "",
         messages: input.messages,
@@ -235,17 +242,23 @@ export class SimpleSessionRuntime {
 
     this.appendMessage(workspaceId, nodeId, this.message("user", cleanText));
     this.runningNodes.add(nodeId);
-    // The in-memory session can be gone after an API restart; rebuild context from the node.
+    // The in-mession handle can be gone after an API restart. OpenCode nodes
+    // reattach to their native session; other engines replay the saved transcript.
     const hadSession = this.sessions.has(nodeId);
+    const resumeSessionId = this.resumeSessionId(node);
     let session = this.sessions.get(nodeId);
     try {
       if (!session) {
-        session = await this.startSession(workspaceId, node);
+        session = await this.startSession(workspaceId, node, resumeSessionId ?? undefined);
         this.sessions.set(nodeId, session);
       }
-      this.updateNode(workspaceId, nodeId, { status: "running", error: null }, "canvas.node_started");
+      this.updateNode(workspaceId, nodeId, {
+        status: "running",
+        harnessSessionId: session.id,
+        error: null,
+      }, "canvas.node_started");
       const latest = this.getNode(workspaceId, nodeId);
-      const prompt = this.buildFollowUpPrompt(latest, cleanText, !hadSession);
+      const prompt = this.buildFollowUpPrompt(latest, cleanText, !hadSession && !resumeSessionId);
       return { node: latest, done: this.completeMessage(workspaceId, nodeId, session, prompt) };
     } catch (error) {
       this.runningNodes.delete(nodeId);
@@ -436,7 +449,7 @@ export class SimpleSessionRuntime {
     }
   }
 
-  private async startSession(workspaceId: Id, node: CanvasNode): Promise<HarnessSessionHandle> {
+  private async startSession(workspaceId: Id, node: CanvasNode, resumeSessionId?: string): Promise<HarnessSessionHandle> {
     const view = this.repository.getView(workspaceId);
     const model = modelRefOf(node);
     return this.harnesses.get(node.harness).startSession({
@@ -445,7 +458,14 @@ export class SimpleSessionRuntime {
       role: node.parentNodeId ? "child" : "main",
       cwd: resolveWorkspaceRoot(view.workspace.rootPath),
       ...(model ? { modelRef: model } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
     });
+  }
+
+  private resumeSessionId(node: CanvasNode): string | null {
+    if (node.harness !== "opencode") return null;
+    if (node.harnessSessionId) return node.harnessSessionId;
+    return node.origin?.provider === "opencode" ? node.origin.sessionId : null;
   }
 
   private buildFollowUpPrompt(node: CanvasNode, text: string, includeHistory: boolean): string {

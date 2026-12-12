@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { CanvasNode, CreateWorkspaceInput, ModelInfo, ModelRef } from "@step-workspace/contracts";
+import type { CanvasNode, CreateWorkspaceInput, HarnessId, HarnessInfo, ModelInfo, ModelRef } from "@step-workspace/contracts";
 import { useWorkspace } from "../state/workspace";
 import { describeEvent } from "../state/events";
 import { connectionLabels, formatTime, isActive, workspaceStatusLabels } from "../shared/labels";
@@ -23,14 +23,18 @@ export function App() {
   const [importOpen, setImportOpen] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [models, setModels] = useState<ModelInfo[]>([]);
+  const [harnesses, setHarnesses] = useState<HarnessInfo[]>([]);
 
   useEffect(() => {
     let active = true;
     workspace.listModels().then((result) => {
       if (active) setModels(result);
     }).catch(() => undefined);
+    workspace.listHarnesses().then((result) => {
+      if (active) setHarnesses(result);
+    }).catch(() => undefined);
     return () => { active = false; };
-  }, [workspace.listModels]);
+  }, [workspace.listModels, workspace.listHarnesses]);
 
   useEffect(() => {
     setSelectedNodeId(null);
@@ -83,8 +87,8 @@ export function App() {
     }
   };
 
-  const createSession = async (prompt: string, model?: ModelRef) => {
-    const node = await workspace.createNode(prompt, sessionModal?.parent?.id, model);
+  const createSession = async (prompt: string, model?: ModelRef, harness?: HarnessId) => {
+    const node = await workspace.createNode(prompt, sessionModal?.parent?.id, model, harness);
     if (!node) return;
     setSelectedNodeId(node.id);
     setSessionModal(null);
@@ -207,7 +211,8 @@ export function App() {
           parent={sessionModal.parent}
           pending={pending}
           loadModels={workspace.listModels}
-          onCreate={(prompt, model) => void createSession(prompt, model)}
+          harnesses={harnesses}
+          onCreate={(prompt, model, harness) => void createSession(prompt, model, harness)}
           onClose={() => setSessionModal(null)}
         />
       )}

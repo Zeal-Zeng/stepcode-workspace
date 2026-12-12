@@ -7,11 +7,22 @@ describe("api client", () => {
   it("posts child session input to the nodes endpoint", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ node: { id: "node_2" } }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
-    await expect(api.createNode("ws_1", { prompt: "Check edges", parentNodeId: "node_1" })).resolves.toEqual({ node: { id: "node_2" } });
+    await expect(api.createNode("ws_1", { prompt: "Check edges", parentNodeId: "node_1", harness: "opencode" })).resolves.toEqual({ node: { id: "node_2" } });
     expect(fetchMock).toHaveBeenCalledWith("/api/workspaces/ws_1/nodes", expect.objectContaining({
       method: "POST",
-      body: JSON.stringify({ prompt: "Check edges", parentNodeId: "node_1" }),
+      body: JSON.stringify({ prompt: "Check edges", parentNodeId: "node_1", harness: "opencode" }),
     }));
+  });
+
+  it("lists the harnesses available on the host", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      harnesses: [{ id: "stepcode", name: "stepcode" }, { id: "opencode", name: "opencode-server" }],
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(api.listHarnesses()).resolves.toEqual({
+      harnesses: [{ id: "stepcode", name: "stepcode" }, { id: "opencode", name: "opencode-server" }],
+    });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/harnesses");
   });
 
   it("patches a node title", async () => {

@@ -13,8 +13,15 @@ import { notFound } from "./errors.ts";
 import { createId } from "./ids.ts";
 import { isRecord } from "./json.ts";
 
+export interface OpenCodeSessionStore {
+  list(rootPath: string): Promise<ExternalSessionSummary[]>;
+  read(sessionId: string, rootPath: string): Promise<ImportedExternalSession>;
+}
+
 export interface ExternalSessionStoreOptions {
   claudeProjectsDir?: string;
+  /** Preferred OpenCode V2 API reader; the legacy SQLite snapshot remains a fallback. */
+  opencodeStore?: OpenCodeSessionStore;
   opencodeDbPath?: string;
   provider?: ExternalSessionProvider;
   maxSessions?: number;
@@ -46,7 +53,16 @@ export async function listExternalSessions(
     tasks.push(listClaudeSessions(rootPath, options));
   }
   if (!options.provider || options.provider === "opencode") {
-    tasks.push(listOpencodeSessions(rootPath, options));
+    tasks.push((async () => {
+      if (options.opencodeStore) {
+        try {
+          return await options.opencodeStore.list(rootPath);
+        } catch {
+          // Fall back to the legacy read-only snapshot when the V2 API is unavailable.
+        }
+      }
+      return listOpencodeSessions(rootPath, options);
+    })());
   }
   const results = await Promise.all(tasks.map(async (task) => {
     try {
@@ -65,6 +81,13 @@ export async function readExternalSession(
   options: ExternalSessionStoreOptions = {},
 ): Promise<ImportedExternalSession> {
   if (provider === "claude-code") return readClaudeSession(sessionId, rootPath, options);
+  if (options.opencodeStore) {
+    try {
+      return await options.opencodeStore.read(sessionId, rootPath);
+    } catch {
+      // Fall back to the legacy read-only snapshot when the V2 API is unavailable.
+    }
+  }
   return readOpencodeSession(sessionId, rootPath, options);
 }
 

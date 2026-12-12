@@ -182,6 +182,67 @@ describe("Tool approval API", () => {
   });
 });
 
+describe("Harness selection API", () => {
+  it("lists configured harnesses and creates a node with the selected engine", async () => {
+    const opencode = new OpenCodeInstantAdapter();
+    const rootPath = mkdtempSync(join(tmpdir(), "step-harness-api-"));
+    app = await createApp({ harnesses: [new InstantAdapter(), opencode] });
+    await app.ready();
+    try {
+      const harnesses = await app.inject({ method: "GET", url: "/api/harnesses" });
+      expect(harnesses.statusCode).toBe(200);
+      expect(harnesses.json().harnesses.map((item: { id: string }) => item.id)).toEqual(["stepcode", "opencode"]);
+
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/workspaces",
+        payload: { name: "Harness selection", rootPath },
+      });
+      const workspaceId = created.json().workspace.workspace.id;
+      const node = await app.inject({
+        method: "POST",
+        url: `/api/workspaces/${workspaceId}/nodes`,
+        payload: { prompt: "Run with OpenCode", harness: "opencode" },
+      });
+      expect(node.statusCode).toBe(201);
+      expect(node.json().node.harness).toBe("opencode");
+      expect(opencode.startOptions).toHaveLength(1);
+
+      const invalid = await app.inject({
+        method: "POST",
+        url: `/api/workspaces/${workspaceId}/nodes`,
+        payload: { prompt: "Invalid engine", harness: "unknown" },
+      });
+      expect(invalid.statusCode).toBe(400);
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects an engine that is not configured on the host", async () => {
+    const rootPath = mkdtempSync(join(tmpdir(), "step-harness-unavailable-api-"));
+    app = await createApp({ harnesses: [new InstantAdapter()] });
+    await app.ready();
+    try {
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/workspaces",
+        payload: { name: "Unavailable harness", rootPath },
+      });
+      const workspaceId = created.json().workspace.workspace.id;
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/workspaces/${workspaceId}/nodes`,
+        payload: { prompt: "Run with OpenCode", harness: "opencode" },
+      });
+      expect(response.statusCode).toBe(400);
+      expect(response.json().message).toContain("not configured");
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("Model selection API", () => {
   it("lists models from the engine CLI", async () => {
     const fixture = mkdtempSync(join(tmpdir(), "step-models-api-"));
@@ -344,6 +405,21 @@ describe("Model selection API", () => {
     }
   });
 });
+
+class OpenCodeInstantAdapter implements HarnessAdapter {
+  readonly id = "opencode" as const;
+  readonly name = "opencode-instant";
+  readonly startOptions: Array<{ resumeSessionId?: string }> = [];
+
+  async startSession(options: { resumeSessionId?: string }): Promise<HarnessSessionHandle> {
+    this.startOptions.push(options);
+    return new InstantSession([]);
+  }
+
+  async healthCheck(): Promise<{ ok: boolean; version: string }> {
+    return { ok: true, version: "opencode-instant-1" };
+  }
+}
 
 class InstantAdapter implements HarnessAdapter {
   readonly id = "stepcode" as const;

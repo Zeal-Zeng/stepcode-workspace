@@ -116,6 +116,10 @@ describe("OpenCode workspace BFF", () => {
     expect(list.statusCode).toBe(200);
     expect(fake.methods.listWorkspaces).toHaveBeenCalledWith({});
 
+    const harnesses = await app.inject({ method: "GET", url: "/api/harnesses" });
+    expect(harnesses.statusCode).toBe(200);
+    expect(harnesses.json()).toEqual({ harnesses: [{ id: "opencode", name: "OpenCode" }] });
+
     const created = await app.inject({
       method: "POST",
       url: "/api/workspaces",
@@ -132,10 +136,10 @@ describe("OpenCode workspace BFF", () => {
     const createdNode = await app.inject({
       method: "POST",
       url: `/api/workspaces/${workspace.id}/nodes`,
-      payload: { prompt: "测试", parentNodeId: "node_parent" },
+      payload: { prompt: "测试", parentNodeId: "node_parent", harness: "opencode" },
     });
     expect(createdNode.statusCode).toBe(201);
-    expect(fake.methods.createNode).toHaveBeenCalledWith({ workspaceId: workspace.id, prompt: "测试", parentNodeId: "node_parent" });
+    expect(fake.methods.createNode).toHaveBeenCalledWith({ workspaceId: workspace.id, prompt: "测试", parentNodeId: "node_parent", harness: "opencode" });
 
     await app.inject({ method: "POST", url: `/api/workspaces/${workspace.id}/nodes/${node.id}/messages`, payload: { message: "继续" } });
     expect(fake.methods.sendNodeMessage).toHaveBeenCalledWith({ workspaceId: workspace.id, nodeId: node.id, message: "继续" });
@@ -180,6 +184,14 @@ describe("OpenCode workspace BFF", () => {
     expect(invalid.statusCode).toBe(400);
     expect(invalid.json().code).toBe("invalid_input");
     expect(fake.methods.createWorkspace).not.toHaveBeenCalled();
+
+    const unsupportedHarness = await app.inject({
+      method: "POST",
+      url: `/api/workspaces/${workspace.id}/nodes`,
+      payload: { prompt: "StepCode is unavailable in plugin mode", harness: "stepcode" },
+    });
+    expect(unsupportedHarness.statusCode).toBe(400);
+    expect(fake.methods.createNode).not.toHaveBeenCalled();
 
     const badCursor = await app.inject({ method: "GET", url: `/api/workspaces/${workspace.id}/events?after=nope` });
     expect(badCursor.statusCode).toBe(400);

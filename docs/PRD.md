@@ -1193,9 +1193,10 @@ OpenCode 相关环境变量：
 | --- | --- |
 | `OPENCODE_SERVER_URL` | `opencode serve` 地址，默认 `http://127.0.0.1:4096` |
 | `OPENCODE_MODEL` | 默认模型，格式 `provider/model` |
-| `OPENCODE_PERMISSION_MODE` | `deny` 时拒绝工具授权请求，默认 `allow`（相当于 StepCode 的非交互行为） |
+| `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD` | 可选 Basic Auth；密码存在时 Adapter 与历史导入客户端统一携带认证 |
+| `OPENCODE_PERMISSION_MODE` | `allow` 时自动允许工具授权请求，默认 `deny`；Desktop 插件模式仍使用 OpenCode 原生权限确认 |
 
-上层不直接依赖 JSONL 细节，也不读取任一引擎的内部文件布局。
+上层不直接依赖 JSONL 细节。独立 Host 的 OpenCode 历史导入优先使用 V2 HTTP API；仅当 API 不可用时回退到既有只读 SQLite 快照，不扩大直接数据库读取范围。
 
 ### 22.4 Main Agent 编排工具契约
 

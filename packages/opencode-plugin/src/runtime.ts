@@ -1,5 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
+import type { HarnessId } from "@step-workspace/contracts";
 import {
   canvasNodeSchema,
   nativeParentID,
@@ -171,7 +172,10 @@ export class WorkspaceRuntime {
     return this.store.get(view.workspace.id);
   }
 
-  async createNode(input: { workspaceId: string; prompt: string; parentNodeId?: string }): Promise<OpencodeCanvasNode> {
+  async createNode(input: { workspaceId: string; prompt: string; parentNodeId?: string; harness?: HarnessId }): Promise<OpencodeCanvasNode> {
+    if (input.harness && input.harness !== "opencode") {
+      throw new WorkspaceFailure("invalid_input", "OpenCode plugin mode only supports the opencode harness");
+    }
     const result = await this.store.mutate(input.workspaceId, async (state) => {
       if (state.view.canvasNodes.length >= MAX_NODES) throw new WorkspaceFailure("conflict", "Workspace session limit reached (50)");
       const parent = input.parentNodeId ? state.view.canvasNodes.find((node) => node.id === input.parentNodeId) : undefined;

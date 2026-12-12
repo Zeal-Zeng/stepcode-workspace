@@ -14,6 +14,7 @@ const createWorkspaceSchema = z.object({
 const createNodeSchema = z.object({
   prompt: z.string().trim().min(1),
   parentNodeId: id.optional(),
+  harness: z.literal("opencode").optional(),
 }).strict();
 const messageSchema = z.object({ message: z.string().trim().min(1) }).strict();
 const archiveSchema = z.object({ archived: z.boolean() }).strict();
@@ -26,6 +27,8 @@ const eventsQuerySchema = z.object({ after: z.string().regex(/^\d+$/).optional()
 
 export async function registerOpencodeRoutes(app: FastifyInstance, rpc: OpencodeWorkspaceRpc): Promise<void> {
   app.get("/api/workspaces", async () => ({ workspaces: (await rpc.listWorkspaces({})).workspaces }));
+
+  app.get("/api/harnesses", async () => ({ harnesses: [{ id: "opencode", name: "OpenCode" }] }));
 
   app.post("/api/workspaces", async (request, reply) => {
     const input = createWorkspaceSchema.parse(request.body);

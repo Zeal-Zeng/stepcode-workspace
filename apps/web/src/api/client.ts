@@ -1,9 +1,11 @@
 import type {
   CanvasNode,
+  CreateCanvasNodeInput,
   CreateWorkspaceInput,
   EventHistoryResponse,
   ExternalSessionProvider,
   ExternalSessionsResponse,
+  HarnessesResponse,
   HumanInputAnswerInput,
   ImportExternalSessionsInput,
   ImportExternalSessionsResponse,
@@ -50,9 +52,10 @@ export const api = {
   createWorkspace: (input: CreateWorkspaceInput) =>
     post<WorkspaceResponse>("/api/workspaces", input),
   getWorkspace: (id: string) => request<WorkspaceResponse>(`/api/workspaces/${id}`),
-  createNode: (id: string, input: { prompt: string; parentNodeId?: string; model?: ModelRef }) =>
+  createNode: (id: string, input: CreateCanvasNodeInput) =>
     post<{ node: CanvasNode }>(`/api/workspaces/${id}/nodes`, input),
   listModels: () => request<ModelsResponse>("/api/models"),
+  listHarnesses: () => request<HarnessesResponse>("/api/harnesses"),
   setNodeModel: (id: string, nodeId: string, model: ModelRef) =>
     post<{ node: CanvasNode }>(`/api/workspaces/${id}/nodes/${nodeId}/model`, model),
   clearNodeModel: (id: string, nodeId: string) =>
