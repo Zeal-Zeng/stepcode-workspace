@@ -6,6 +6,7 @@ interface RecordedRequest {
   path: string;
   method: string;
   search: string;
+  headers: Record<string, string>;
   body: unknown;
 }
 
@@ -15,53 +16,119 @@ afterEach(async () => {
 });
 
 describe("OpenCodeAdapter", () => {
-  it("creates a session, streams assistant text, and settles from the prompt response", async () => {
+  it("creates a V2 session, streams assistant text, and settles from execution events", async () => {
     const server = new FakeOpenCodeServer();
     const adapter = openCode(server, { model: { providerID: "anthropic", modelID: "claude-sonnet-4" } });
     const handle = await adapter.startSession(options());
     created.push(handle);
     await server.streamReady;
-
     const recorder = new EventRecorder(handle);
-    await handle.send({ type: "prompt", text: "do it" });
 
+    await handle.send({ type: "prompt", text: "do it" });
+    server.push(textEnded("all done"));
+    server.push(executionSucceeded());
+    const settled = await recorder.next((event) => event.type === "settled");
+
+    expect(settled).toEqual({ type: "settled" });
     expect(recorder.events).toEqual([
       { type: "assistant_message", text: "all done" },
       { type: "settled" },
     ]);
-    expect(server.requests[0]).toMatchObject({ method: "POST", path: "/session" });
-    expect(server.requests[0]?.search).toContain("directory=%2Ftmp%2Fws");
-    expect(await server.waitForRequest("/session/ses_1/message")).toMatchObject({
+    expect(server.requests[0]).toMatchObject({
       method: "POST",
-      body: { parts: [{ type: "text", text: "do it" }], model: { providerID: "anthropic", modelID: "claude-sonnet-4" } },
+      path: "/api/session",
+      body: {
+        title: "main",
+        location: { directory: "/tmp/ws" },
+        model: { providerID: "anthropic", id: "claude-sonnet-4" },
+      },
+    });
+    expect(server.requests[0]?.search).toBe("");
+    expect(await server.waitForRequest("/api/session/ses_1/prompt")).toMatchObject({
+      method: "POST",
+      body: { text: "do it" },
     });
   });
 
-  it("deduplicates tool lifecycle events by call id and repeated text parts", async () => {
+  it("reattaches to an existing V2 session instead of creating a new one", async () => {
     const server = new FakeOpenCodeServer();
-    server.holdMessage = true;
+    const adapter = openCode(server);
+    const handle = await adapter.startSession({ ...options(), resumeSessionId: "ses_1" });
+    created.push(handle);
+    await server.streamReady;
+
+    expect(handle.id).toBe("ses_1");
+    expect(server.requests).toContainEqual(expect.objectContaining({ method: "GET", path: "/api/session/ses_1" }));
+    expect(server.requests.filter((request) => request.path === "/api/session")).toHaveLength(0);
+
+    await handle.send({ type: "prompt", text: "continue" });
+    expect(await server.waitForRequest("/api/session/ses_1/prompt")).toMatchObject({
+      method: "POST",
+      body: { text: "continue" },
+    });
+  });
+
+  it("keeps the native model on resume unless the caller explicitly selects one", async () => {
+    const server = new FakeOpenCodeServer();
+    const adapter = openCode(server, { model: { providerID: "anthropic", modelID: "claude-sonnet-4" } });
+    const inherited = await adapter.startSession({ ...options(), resumeSessionId: "ses_1" });
+    created.push(inherited);
+    expect(server.requests.filter((request) => request.path === "/api/session/ses_1/model")).toHaveLength(0);
+
+    const selected = await adapter.startSession({
+      ...options(),
+      resumeSessionId: "ses_1",
+      modelRef: { provider: "step", modelId: "step-3.7-flash" },
+    });
+    created.push(selected);
+    expect(await server.waitForRequest("/api/session/ses_1/model")).toMatchObject({
+      method: "POST",
+      body: { model: { providerID: "step", id: "step-3.7-flash" } },
+    });
+  });
+
+  it("fails instead of silently replacing a missing native session", async () => {
+    const server = new FakeOpenCodeServer();
+    server.resumeStatus = 404;
+    const adapter = openCode(server);
+
+    await expect(adapter.startSession({ ...options(), resumeSessionId: "ses_missing" }))
+      .rejects.toThrow(/OpenCode could not resume session ses_missing: HTTP 404/);
+    expect(server.requests.filter((request) => request.path === "/api/session")).toHaveLength(0);
+  });
+
+  it("rejects a native session from another directory", async () => {
+    const server = new FakeOpenCodeServer();
+    server.resumeDirectory = "/tmp/other";
+    const adapter = openCode(server);
+
+    await expect(adapter.startSession({ ...options(), resumeSessionId: "ses_1" }))
+      .rejects.toThrow(/belongs to \/tmp\/other, not \/tmp\/ws/);
+  });
+
+  it("deduplicates tool lifecycle events and repeated text parts", async () => {
+    const server = new FakeOpenCodeServer();
     const adapter = openCode(server);
     const handle = await adapter.startSession(options());
     created.push(handle);
     await server.streamReady;
     const recorder = new EventRecorder(handle);
 
-    const settled = recorder.next((event) => event.type === "settled");
-    const sent = handle.send({ type: "prompt", text: "do it" });
-    server.push(toolPart("pending"));
-    server.push(toolPart("running"));
+    await handle.send({ type: "prompt", text: "do it" });
+    server.push(toolInputStarted());
+    server.push(toolInputEnded());
+    server.push(toolCalled());
     const toolStarted = await recorder.next((event) => event.type === "tool_start");
-    server.push(toolPart("completed"));
-    server.push(toolPart("completed"));
+    server.push(toolSucceeded());
+    server.push(toolSucceeded());
     const toolEnded = await recorder.next((event) => event.type === "tool_end");
-    server.push(textPart("calling read"));
-    server.push(textPart("calling read"));
+    server.push(textEnded("calling read"));
+    server.push(textEnded("calling read"));
     const said = await recorder.next((event) => event.type === "assistant_message");
-    server.release();
-    await sent;
-    await settled;
+    server.push(executionSucceeded());
+    await recorder.next((event) => event.type === "settled");
 
-    expect(toolStarted).toEqual({ type: "tool_start", toolName: "read", toolCallId: "call_1" });
+    expect(toolStarted).toEqual({ type: "tool_start", toolName: "read", toolCallId: "call_1", input: { command: "printf hello" } });
     expect(toolEnded).toEqual({ type: "tool_end", toolName: "read", toolCallId: "call_1", isError: false });
     expect(said).toEqual({ type: "assistant_message", text: "calling read" });
     expect(recorder.events.filter((event) => event.type === "tool_end")).toHaveLength(1);
@@ -70,26 +137,23 @@ describe("OpenCodeAdapter", () => {
 
   it("preserves command input, output and exit code in tool lifecycle events", async () => {
     const server = new FakeOpenCodeServer();
-    server.holdMessage = true;
     const adapter = openCode(server);
     const handle = await adapter.startSession(options());
     created.push(handle);
     await server.streamReady;
     const recorder = new EventRecorder(handle);
 
-    const settled = recorder.next((event) => event.type === "settled");
-    const sent = handle.send({ type: "prompt", text: "do it" });
-    server.push(toolPart("pending", { input: { command: "printf hello" } }));
+    await handle.send({ type: "prompt", text: "do it" });
+    server.push(toolInputStarted());
+    server.push(toolInputEnded());
     const started = await recorder.next((event) => event.type === "tool_start");
-    server.push(toolPart("completed", {
-      input: { command: "printf hello" },
+    server.push(toolSucceeded({
       content: [{ type: "text", text: "hello" }],
       metadata: { exit: 0, truncated: false },
     }));
     const ended = await recorder.next((event) => event.type === "tool_end");
-    server.release();
-    await sent;
-    await settled;
+    server.push(executionSucceeded());
+    await recorder.next((event) => event.type === "settled");
 
     expect(started).toEqual({ type: "tool_start", toolName: "read", toolCallId: "call_1", input: { command: "printf hello" } });
     expect(ended).toEqual({ type: "tool_end", toolName: "read", toolCallId: "call_1", isError: false, output: "hello", exitCode: 0 });
@@ -97,27 +161,24 @@ describe("OpenCodeAdapter", () => {
 
   it("preserves tool errors and non-zero exit codes", async () => {
     const server = new FakeOpenCodeServer();
-    server.holdMessage = true;
     const adapter = openCode(server);
     const handle = await adapter.startSession(options());
     created.push(handle);
     await server.streamReady;
     const recorder = new EventRecorder(handle);
 
-    const settled = recorder.next((event) => event.type === "settled");
-    const sent = handle.send({ type: "prompt", text: "do it" });
-    server.push(toolPart("pending", { input: { command: "exit 2" } }));
+    await handle.send({ type: "prompt", text: "do it" });
+    server.push(toolInputStarted());
+    server.push(toolInputEnded(JSON.stringify({ command: "exit 2" })));
     await recorder.next((event) => event.type === "tool_start");
-    server.push(toolPart("error", {
-      input: { command: "exit 2" },
+    server.push(toolFailed({
       content: [{ type: "text", text: "permission denied" }],
-      error: { name: "ToolError", data: { message: "command rejected" } },
+      error: { type: "ToolError", message: "command rejected" },
       metadata: { exit: 2 },
     }));
     const ended = await recorder.next((event) => event.type === "tool_end");
-    server.release();
-    await sent;
-    await settled;
+    server.push(executionSucceeded());
+    await recorder.next((event) => event.type === "settled");
 
     expect(ended).toEqual({
       type: "tool_end", toolName: "read", toolCallId: "call_1", isError: true,
@@ -125,66 +186,64 @@ describe("OpenCodeAdapter", () => {
     });
   });
 
-  it("reports a session error from the event stream as a failure", async () => {
+  it("reports an execution failure from the event stream", async () => {
     const server = new FakeOpenCodeServer();
-    server.holdMessage = true;
     const adapter = openCode(server);
     const handle = await adapter.startSession(options());
     created.push(handle);
     await server.streamReady;
     const recorder = new EventRecorder(handle);
 
-    const failed = recorder.next((event) => event.type === "failed");
-    const sent = handle.send({ type: "prompt", text: "do it" });
-    server.push({
-      type: "session.error",
-      properties: { sessionID: "ses_1", error: { name: "ProviderError", data: { message: "rate limited" } } },
-    });
-    await failed;
-    server.release();
-    await sent;
+    await handle.send({ type: "prompt", text: "do it" });
+    server.push(executionFailed({ type: "ProviderError", message: "rate limited" }));
+    await recorder.next((event) => event.type === "failed");
 
     expect(recorder.events).toContainEqual({ type: "failed", message: "rate limited" });
     expect(recorder.events).not.toContainEqual({ type: "settled" });
   });
 
-  it("answers permission requests according to the permission mode", async () => {
+  it("answers V2 permission requests according to the permission mode", async () => {
     const server = new FakeOpenCodeServer();
     const denyServer = new FakeOpenCodeServer();
+    const defaultServer = new FakeOpenCodeServer();
     await adapterAndStream(server, "allow");
     await adapterAndStream(denyServer, "deny");
-    const permission = { type: "permission.updated", properties: { sessionID: "ses_1", id: "perm_1" } };
+    const defaultHandle = await openCode(defaultServer).startSession(options());
+    created.push(defaultHandle);
+    await defaultServer.streamReady;
+    const permission = permissionAsked();
 
     server.push(permission);
     denyServer.push(permission);
-    const allowed = await server.waitForRequest("/session/ses_1/permissions/perm_1");
-    const rejected = await denyServer.waitForRequest("/session/ses_1/permissions/perm_1");
+    defaultServer.push(permission);
+    const allowed = await server.waitForRequest("/api/session/ses_1/permission/perm_1/reply");
+    const rejected = await denyServer.waitForRequest("/api/session/ses_1/permission/perm_1/reply");
+    const defaultDecision = await defaultServer.waitForRequest("/api/session/ses_1/permission/perm_1/reply");
 
-    expect(allowed.body).toEqual({ response: "once" });
-    expect(rejected.body).toEqual({ response: "reject" });
+    expect(allowed.body).toEqual({ decision: "once" });
+    expect(rejected.body).toEqual({ decision: "reject" });
+    expect(defaultDecision.body).toEqual({ decision: "reject" });
   });
 
-  it("switches the model for subsequent prompts without a new session", async () => {
+  it("switches the model through the V2 session model endpoint", async () => {
     const server = new FakeOpenCodeServer();
     const adapter = openCode(server, { model: { providerID: "anthropic", modelID: "claude-sonnet-4" } });
     const handle = await adapter.startSession(options());
     created.push(handle);
     await server.streamReady;
 
-    await handle.send({ type: "prompt", text: "first" });
-    expect(server.requests.filter((request) => request.path === "/session/ses_1/message").at(-1)?.body).toMatchObject({
-      model: { providerID: "anthropic", modelID: "claude-sonnet-4" },
-    });
-
     await handle.send({ type: "set_model", provider: "step", modelId: "step-3.7-flash" });
     await handle.send({ type: "prompt", text: "second" });
-    expect(server.requests.filter((request) => request.path === "/session/ses_1/message").at(-1)?.body).toMatchObject({
-      model: { providerID: "step", modelID: "step-3.7-flash" },
+
+    expect(await server.waitForRequest("/api/session/ses_1/model")).toMatchObject({
+      method: "POST",
+      body: { model: { providerID: "step", id: "step-3.7-flash" } },
     });
-    expect(server.requests.filter((request) => request.path === "/session")).toHaveLength(1);
+    expect(await server.waitForRequest("/api/session/ses_1/prompt")).toMatchObject({ body: { text: "second" } });
+    expect(server.requests.filter((request) => request.path === "/api/session")).toHaveLength(1);
   });
 
-  it("aborts through the session abort endpoint", async () => {
+  it("interrupts through the V2 session interrupt endpoint", async () => {
     const server = new FakeOpenCodeServer();
     const adapter = openCode(server);
     const handle = await adapter.startSession(options());
@@ -193,7 +252,10 @@ describe("OpenCodeAdapter", () => {
 
     await handle.send({ type: "abort" });
 
-    expect(await server.waitForRequest("/session/ses_1/abort")).toMatchObject({ method: "POST" });
+    expect(await server.waitForRequest("/api/session/ses_1/interrupt")).toMatchObject({
+      method: "POST",
+      search: "?resume=false",
+    });
   });
 
   it("fails fast when the server cannot create a session", async () => {
@@ -204,12 +266,46 @@ describe("OpenCodeAdapter", () => {
     await expect(adapter.startSession(options())).rejects.toThrow(/OpenCode could not create a session: HTTP 503/);
   });
 
-  it("reports server health from the config endpoint", async () => {
+  it("reports prompt HTTP failures through the harness event stream", async () => {
+    const server = new FakeOpenCodeServer();
+    server.promptStatus = 503;
+    const adapter = openCode(server);
+    const handle = await adapter.startSession(options());
+    created.push(handle);
+    await server.streamReady;
+    const recorder = new EventRecorder(handle);
+
+    await handle.send({ type: "prompt", text: "do it" });
+
+    expect(recorder.events).toEqual([{ type: "failed", message: "OpenCode prompt failed: HTTP 503 engine busy" }]);
+  });
+
+  it("reports server health from the V2 config endpoint", async () => {
     const server = new FakeOpenCodeServer();
     const adapter = openCode(server);
     await expect(adapter.healthCheck()).resolves.toEqual({ ok: true });
     server.configStatus = 500;
     await expect(adapter.healthCheck()).resolves.toEqual({ ok: false, message: "HTTP 500" });
+  });
+
+  it("authenticates every V2 request when Basic Auth credentials are configured", async () => {
+    const server = new FakeOpenCodeServer();
+    const adapter = new OpenCodeAdapter({
+      serverUrl: server.url,
+      fetch: server.handle,
+      username: "opencode",
+      password: "secret",
+    });
+    const handle = await adapter.startSession(options());
+    created.push(handle);
+    await server.streamReady;
+    await handle.send({ type: "prompt", text: "do it" });
+    await handle.send({ type: "abort" });
+    await adapter.healthCheck();
+
+    const expected = `Basic ${Buffer.from("opencode:secret").toString("base64")}`;
+    expect(server.requests.length).toBeGreaterThan(0);
+    expect(server.requests.every((request) => request.headers.authorization === expected)).toBe(true);
   });
 });
 
@@ -229,17 +325,63 @@ async function adapterAndStream(server: FakeOpenCodeServer, mode: "allow" | "den
   return handle;
 }
 
-function textPart(text: string): unknown {
+function textEnded(text: string): unknown {
   return {
-    type: "message.part.updated",
-    properties: { part: { sessionID: "ses_1", type: "text", id: `prt_${text}`, text, time: { start: 1, end: 2 } } },
+    type: "session.text.ended",
+    data: { sessionID: "ses_1", assistantMessageID: "msg_assistant", ordinal: 0, text },
   };
 }
 
-function toolPart(status: string, state: Record<string, unknown> = {}): unknown {
+function toolInputStarted(): unknown {
   return {
-    type: "message.part.updated",
-    properties: { part: { sessionID: "ses_1", type: "tool", callID: "call_1", tool: "read", state: { status, ...state } } },
+    type: "session.tool.input.started",
+    data: { sessionID: "ses_1", assistantMessageID: "msg_assistant", id: "call_1", name: "read" },
+  };
+}
+
+function toolInputEnded(text = JSON.stringify({ command: "printf hello" })): unknown {
+  return {
+    type: "session.tool.input.ended",
+    data: { sessionID: "ses_1", assistantMessageID: "msg_assistant", id: "call_1", text },
+  };
+}
+
+function toolCalled(): unknown {
+  return {
+    type: "session.tool.called",
+    data: { sessionID: "ses_1", assistantMessageID: "msg_assistant", id: "call_1", input: { command: "printf hello" }, executed: true },
+  };
+}
+
+function toolSucceeded(extra: Record<string, unknown> = {}): unknown {
+  return {
+    type: "session.tool.success",
+    data: { sessionID: "ses_1", assistantMessageID: "msg_assistant", id: "call_1", content: [], executed: true, ...extra },
+  };
+}
+
+function toolFailed(extra: Record<string, unknown> = {}): unknown {
+  return {
+    type: "session.tool.failed",
+    data: {
+      sessionID: "ses_1", assistantMessageID: "msg_assistant", id: "call_1",
+      error: { type: "ToolError", message: "command failed" }, executed: true, ...extra,
+    },
+  };
+}
+
+function executionSucceeded(): unknown {
+  return { type: "session.execution.succeeded", data: { sessionID: "ses_1" } };
+}
+
+function executionFailed(error: Record<string, unknown>): unknown {
+  return { type: "session.execution.failed", data: { sessionID: "ses_1", error } };
+}
+
+function permissionAsked(): unknown {
+  return {
+    type: "permission.asked",
+    data: { id: "perm_1", sessionID: "ses_1", action: "bash", resources: ["/tmp/ws"] },
   };
 }
 
@@ -272,7 +414,6 @@ class EventRecorder {
       this.waiters.push(waiter);
     });
   }
-
 }
 
 class FakeOpenCodeServer {
@@ -280,12 +421,12 @@ class FakeOpenCodeServer {
   readonly requests: RecordedRequest[] = [];
   readonly streamReady: Promise<void>;
   createStatus = 200;
+  resumeStatus = 200;
+  resumeDirectory = "/tmp/ws";
   configStatus = 200;
-  holdMessage = false;
-  promptText = "all done";
+  promptStatus = 200;
   private resolveStreamReady!: () => void;
   private stream: ReadableStreamDefaultController<Uint8Array> | undefined;
-  private resolveMessage: (() => void) | undefined;
   private readonly encoder = new TextEncoder();
   private readonly requestWaiters: { path: string; resolve: (request: RecordedRequest) => void }[] = [];
 
@@ -302,6 +443,7 @@ class FakeOpenCodeServer {
       path: url.pathname,
       method,
       search: url.search,
+      headers: Object.fromEntries(new Headers(init?.headers).entries()),
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
     };
     this.requests.push(request);
@@ -311,30 +453,36 @@ class FakeOpenCodeServer {
       waiter.resolve(request);
     }
 
-    if (method === "POST" && url.pathname === "/session") {
+    if (method === "POST" && url.pathname === "/api/session") {
       return this.createStatus === 200
-        ? json({ id: "ses_1" })
+        ? json({ data: { id: "ses_1", location: { directory: "/tmp/ws" } } })
         : new Response("engine busy", { status: this.createStatus });
     }
-    if (method === "GET" && url.pathname === "/event") return this.openStream();
-    if (method === "GET" && url.pathname === "/config") {
-      return this.configStatus === 200 ? json({}) : new Response("", { status: this.configStatus });
+    if (method === "GET" && /^\/api\/session\/[^/]+$/.test(url.pathname)) {
+      return this.resumeStatus === 200
+        ? json({ data: { id: url.pathname.slice("/api/session/".length), location: { directory: this.resumeDirectory } } })
+        : new Response("session missing", { status: this.resumeStatus });
     }
-    if (method === "POST" && url.pathname === "/session/ses_1/message") {
-      if (this.holdMessage) await new Promise<void>((resolve) => { this.resolveMessage = resolve; });
-      return json({ parts: [{ type: "text", text: this.promptText }] });
+    if (method === "GET" && url.pathname === "/api/event") return this.openStream();
+    if (method === "GET" && url.pathname === "/api/config") {
+      return this.configStatus === 200 ? json([]) : new Response("", { status: this.configStatus });
     }
-    return new Response("", { status: 200 });
+    if (method === "POST" && url.pathname === "/api/session/ses_1/prompt") {
+      if (this.promptStatus !== 200) return new Response("engine busy", { status: this.promptStatus });
+      return json({
+        data: { id: "msg_user", sessionID: "ses_1", type: "user", payload: { text: "do it" }, delivery: "steer" },
+      });
+    }
+    if (method === "POST" && url.pathname === "/api/session/ses_1/model") return new Response(null, { status: 204 });
+    if (method === "POST" && url.pathname === "/api/session/ses_1/interrupt") return json({ data: { interrupted: true } });
+    if (method === "POST" && url.pathname === "/api/session/ses_1/permission/perm_1/reply") {
+      return new Response(null, { status: 204 });
+    }
+    return new Response("not found", { status: 404 });
   };
 
   push(event: unknown): void {
-    this.stream?.enqueue(this.encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
-  }
-
-  release(): void {
-    this.holdMessage = false;
-    this.resolveMessage?.();
-    this.resolveMessage = undefined;
+    this.stream?.enqueue(this.encoder.encode(`event: ${(event as { type: string }).type}\ndata: ${JSON.stringify(event)}\n\n`));
   }
 
   waitForRequest(path: string): Promise<RecordedRequest> {

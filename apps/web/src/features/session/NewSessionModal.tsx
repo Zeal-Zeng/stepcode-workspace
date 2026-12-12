@@ -1,21 +1,23 @@
 import { useEffect, useRef, useState } from "react";
-import type { CanvasNode, ModelInfo, ModelRef } from "@step-workspace/contracts";
+import type { CanvasNode, HarnessId, HarnessInfo, ModelInfo, ModelRef } from "@step-workspace/contracts";
 import { Modal } from "../../shared/Modal";
 import { groupModelsByProvider } from "../../shared/models";
-import { isActive } from "../../shared/labels";
+import { harnessLabels, isActive } from "../../shared/labels";
 
 interface Props {
   parent: CanvasNode | null;
   pending: boolean;
   loadModels: () => Promise<ModelInfo[]>;
-  onCreate: (prompt: string, model?: ModelRef) => void;
+  harnesses: HarnessInfo[];
+  onCreate: (prompt: string, model?: ModelRef, harness?: HarnessId) => void;
   onClose: () => void;
 }
 
-export function NewSessionModal({ parent, pending, loadModels, onCreate, onClose }: Props) {
+export function NewSessionModal({ parent, pending, loadModels, harnesses, onCreate, onClose }: Props) {
   const [prompt, setPrompt] = useState("");
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [modelKey, setModelKey] = useState("");
+  const [harness, setHarness] = useState<HarnessId>(parent?.harness ?? "stepcode");
   const [modelsError, setModelsError] = useState<string | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { ref.current?.focus(); }, []);
@@ -28,14 +30,27 @@ export function NewSessionModal({ parent, pending, loadModels, onCreate, onClose
     });
     return () => { active = false; };
   }, [loadModels]);
+  useEffect(() => {
+    setHarness((current) => {
+      if (harnesses.some((item) => item.id === current)) return current;
+      if (parent?.harness && harnesses.some((item) => item.id === parent.harness)) return parent.harness;
+      return harnesses[0]?.id ?? current;
+    });
+  }, [harnesses, parent?.harness]);
 
   const text = prompt.trim();
   const [provider, modelId] = modelKey.split("/");
+  const inheritedModel = parent?.harness === harness && parent.modelProvider && parent.modelId
+    ? { provider: parent.modelProvider, modelId: parent.modelId }
+    : undefined;
   const submit = () => {
     if (!text) return;
-    onCreate(text, provider && modelId ? { provider, modelId } : undefined);
+    const selectedModel = harness === "opencode"
+      ? inheritedModel
+      : provider && modelId ? { provider, modelId } : undefined;
+    onCreate(text, selectedModel, harness);
   };
-  const inheritedModel = parent?.modelProvider && parent.modelId ? `${parent.modelProvider}/${parent.modelId}` : null;
+  const inheritedModelLabel = inheritedModel ? `${inheritedModel.provider}/${inheritedModel.modelId}` : null;
 
   return (
     <Modal
@@ -45,7 +60,7 @@ export function NewSessionModal({ parent, pending, loadModels, onCreate, onClose
         ? isActive(parent.status)
           ? <>将携带「<b>{parent.title}</b>」的任务与当前进展快照作为上下文。</>
           : <>将自动携带「<b>{parent.title}</b>」的任务与结果摘要作为上下文。</>
-        : "一个节点就是一个 StepCode Session，输入任务后立即开始执行。"}
+        : "选择执行引擎并输入任务，创建后立即开始执行。"}
       pending={pending}
       onSubmit={submit}
       onClose={onClose}
@@ -54,6 +69,20 @@ export function NewSessionModal({ parent, pending, loadModels, onCreate, onClose
         <button className="btn primary" type="submit" disabled={pending || !text}>{pending ? "正在创建…" : parent ? "创建子会话" : "创建并运行"}</button>
       </>}
     >
+      <label htmlFor="session-harness">执行引擎</label>
+      <select
+        id="session-harness"
+        value={harness}
+        disabled={pending}
+        onChange={(event) => {
+          setHarness(event.target.value as HarnessId);
+          setModelKey("");
+        }}
+      >
+        {(harnesses.length > 0 ? harnesses : [{ id: harness, name: harnessLabels[harness] }]).map((item) => (
+          <option key={item.id} value={item.id}>{harnessLabels[item.id] ?? item.name}</option>
+        ))}
+      </select>
       <label htmlFor="session-prompt">任务</label>
       <textarea
         id="session-prompt"
@@ -63,27 +92,35 @@ export function NewSessionModal({ parent, pending, loadModels, onCreate, onClose
         onChange={(event) => setPrompt(event.target.value)}
         placeholder={parent ? "例如：基于父会话的结论，继续检查边界条件" : "例如：检查这个项目的测试覆盖，找出最值得补的 3 个用例"}
       />
-      <label htmlFor="session-model">模型</label>
-      <select
-        id="session-model"
-        value={modelKey}
-        disabled={pending}
-        onChange={(event) => setModelKey(event.target.value)}
-      >
-        <option value="">
-          {inheritedModel ? `默认（继承父会话 ${inheritedModel}）` : "默认模型（引擎默认）"}
-        </option>
-        {groupModelsByProvider(models).map(([provider, providerModels]) => (
-          <optgroup key={provider} label={provider}>
-            {providerModels.map((model) => (
-              <option key={`${model.provider}/${model.id}`} value={`${model.provider}/${model.id}`}>
-                {model.id}
-              </option>
+      {harness === "stepcode" ? (
+        <>
+          <label htmlFor="session-model">模型</label>
+          <select
+            id="session-model"
+            value={modelKey}
+            disabled={pending}
+            onChange={(event) => setModelKey(event.target.value)}
+          >
+            <option value="">
+              {inheritedModelLabel ? `默认（继承父会话 ${inheritedModelLabel}）` : "默认模型（引擎默认）"}
+            </option>
+            {groupModelsByProvider(models).map(([provider, providerModels]) => (
+              <optgroup key={provider} label={provider}>
+                {providerModels.map((model) => (
+                  <option key={`${model.provider}/${model.id}`} value={`${model.provider}/${model.id}`}>
+                    {model.id}
+                  </option>
+                ))}
+              </optgroup>
             ))}
-          </optgroup>
-        ))}
-      </select>
-      {modelsError && <p className="field-hint">{modelsError}</p>}
+          </select>
+          {modelsError && <p className="field-hint">{modelsError}</p>}
+        </>
+      ) : (
+        <p className="field-hint">
+          {inheritedModelLabel ? `继承父会话模型 ${inheritedModelLabel}。` : "使用 OpenCode 默认模型。"} 创建后可在会话详情中切换模型。
+        </p>
+      )}
     </Modal>
   );
 }

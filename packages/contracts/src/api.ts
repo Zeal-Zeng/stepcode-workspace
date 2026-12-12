@@ -3,8 +3,10 @@ import type {
   CanvasNode,
   ExternalSessionProvider,
   ExternalSessionSummary,
+  HarnessId,
   Id,
   ModelInfo,
+  ModelRef,
   WorkspacePolicy,
   WorkspaceStatus,
   WorkspaceView,
@@ -86,6 +88,22 @@ export interface RenameCanvasNodeInput {
 
 export interface ModelsResponse {
   models: ModelInfo[];
+}
+
+export interface HarnessInfo {
+  id: HarnessId;
+  name: string;
+}
+
+export interface HarnessesResponse {
+  harnesses: HarnessInfo[];
+}
+
+export interface CreateCanvasNodeInput {
+  prompt: string;
+  parentNodeId?: Id;
+  model?: ModelRef;
+  harness?: HarnessId;
 }
 
 export interface ImportExternalSessionsResponse {

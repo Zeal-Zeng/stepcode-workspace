@@ -186,6 +186,44 @@ describe("external session import", () => {
     expect(session.summary).toBe("Tests pass");
   });
 
+  it("prefers the OpenCode V2 API store over the legacy SQLite snapshot", async () => {
+    const { workspaceDir, root } = fixture();
+    const imported = {
+      provider: "opencode" as const,
+      sessionId: "ses_api",
+      title: "API session",
+      prompt: "hello",
+      summary: "world",
+      preview: "hello",
+      messageCount: 2,
+      messages: [
+        { id: "m1", role: "user" as const, content: "hello", timestamp: "2026-01-01T00:00:00.000Z" },
+        { id: "m2", role: "assistant" as const, content: "world", timestamp: "2026-01-01T00:00:01.000Z" },
+      ],
+      origin: { provider: "opencode" as const, sessionId: "ses_api", cwd: workspaceDir },
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:01.000Z",
+    };
+    const sessions = await listExternalSessions(workspaceDir, {
+      claudeProjectsDir: join(root, "missing"),
+      opencodeDbPath: join(root, "missing.db"),
+      opencodeStore: {
+        async list() {
+          return [{ provider: "opencode", id: "ses_api", title: "API session", cwd: workspaceDir, createdAt: imported.createdAt, updatedAt: imported.updatedAt, messageCount: 2, preview: "hello" }];
+        },
+        async read() {
+          return imported;
+        },
+      },
+    });
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]).toMatchObject({ provider: "opencode", id: "ses_api", title: "API session" });
+    await expect(readExternalSession("opencode", "ses_api", workspaceDir, {
+      opencodeDbPath: join(root, "missing.db"),
+      opencodeStore: { async list() { return []; }, async read() { return imported; } },
+    })).resolves.toMatchObject({ sessionId: "ses_api", summary: "world" });
+  });
+
   it("returns no sessions when external stores are absent", async () => {
     const { workspaceDir, root } = fixture();
     const sessions = await listExternalSessions(workspaceDir, {
@@ -227,9 +265,13 @@ describe("external session import", () => {
       const result = imported.json();
       expect(result.nodes).toHaveLength(2);
       expect(result.skipped).toBe(0);
-      expect(result.nodes.every((node: { status: string; harnessSessionId: string | null; origin?: unknown }) => (
-        node.status === "completed" && node.harnessSessionId === null && Boolean(node.origin)
+      expect(result.nodes.every((node: { status: string; harness: string; harnessSessionId: string | null; origin?: { provider: string; sessionId: string } }) => (
+        node.status === "completed"
+        && Boolean(node.origin)
+        && node.harnessSessionId === (node.origin?.provider === "opencode" ? node.origin.sessionId : null)
       ))).toBe(true);
+      expect(result.nodes.find((node: { origin?: { provider: string } }) => node.origin?.provider === "opencode"))
+        .toMatchObject({ harness: "opencode", harnessSessionId: "oc-1" });
 
       const view = await app.inject({ method: "GET", url: `/api/workspaces/${id}` });
       expect(view.json().workspace.canvasNodes).toHaveLength(2);

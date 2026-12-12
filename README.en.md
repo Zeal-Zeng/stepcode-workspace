@@ -79,6 +79,8 @@ When `STEPCODE_BINARY` is not set, the API first searches `PATH` for `step`, the
 
 Default flow: create a Workspace → create a session → inspect the result → create child sessions as needed.
 
+New sessions can run on StepCode or OpenCode, and child sessions inherit the parent engine unless overridden. Standalone Host imports OpenCode history through the V2 API and resumes the same native Session instead of creating a replacement or replaying saved history.
+
 ## OpenCode V2 Plugin Mode
 
 This mode integrates Step Workspace directly into OpenCode 2.5.0. OpenCode Sessions are the source of truth for conversation and execution state. The plugin stores only Workspace metadata, canvas positions, archives, and event history. Web and Desktop share the same plugin RPC, do not read `opencode.db` directly, and do not reimplement the Agent loop.
@@ -120,7 +122,7 @@ OpenCode hot-reloads the plugin after the configuration is saved. GUI bundle cha
 
 Plugin mode uses native OpenCode permission confirmation. The BFF holds service discovery and Basic Auth information; browsers access only the local BFF. Workspace plugin state is stored in OpenCode Plugin Storage, and native Session history is read through `client.message.list({ sessionID })`.
 
-In standalone Host mode, StepCode `confirm`, `select`, `input`, and `editor` dialogs appear as approval cards in both Web and the embedded Desktop workspace. An answer is sent back to the engine only after an explicit user action. Timeout, cancellation, or stopping the session denies the request by default; high-risk operations are never allowed automatically. `WORKSPACE_APPROVAL_TIMEOUT_MS` controls the timeout and defaults to 5 minutes. OpenCode permission confirmation remains native.
+In standalone Host mode, StepCode `confirm`, `select`, `input`, and `editor` dialogs appear as approval cards in both Web and the embedded Desktop workspace. An answer is sent back to the engine only after an explicit user action. Timeout, cancellation, or stopping the session denies the request by default; high-risk operations are never allowed automatically. `WORKSPACE_APPROVAL_TIMEOUT_MS` controls the timeout and defaults to 5 minutes. Desktop plugin mode keeps native OpenCode permission confirmation; standalone Host denies OpenCode permission requests by default and only auto-allows them when `OPENCODE_PERMISSION_MODE=allow` is set explicitly.
 
 Session titles: click the ✎ button next to the title in the Inspector, or double-click the title, to rename it manually. Enter saves and Esc cancels. After the first turn of a new session completes, the `title` returned by the Agent replaces the default prompt-derived title. Manual renames take precedence, and imported sessions keep their source titles.
 
@@ -196,7 +198,7 @@ A runnable MVP is implemented:
 - `apps/web`: React + React Flow session canvas, root/child session creation, node Inspector, tool-call details, approval cards, and real-time event synchronization.
 - StepCode approvals: `extension_ui_request/response` bridging, Web/Desktop answers, and deny-by-default timeout handling.
 - Standalone Host persistence: SQLite WAL incremental event writes, periodic snapshots, and automatic legacy JSON migration.
-- Engine selection: `WORKSPACE_HARNESS=stepcode|opencode` (defaults to `stepcode`). OpenCode also accepts `OPENCODE_SERVER_URL`, optional `OPENCODE_MODEL`, and `OPENCODE_PERMISSION_MODE=allow|deny`.
+- Engine selection: `WORKSPACE_HARNESS=stepcode|opencode` (defaults to `stepcode`). OpenCode also accepts `OPENCODE_SERVER_URL`, optional `OPENCODE_MODEL`, and `OPENCODE_PERMISSION_MODE=allow|deny` (defaults to `deny`). Password-protected servers can use `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD`.
 - OpenCode plugin mode: `WORKSPACE_BACKEND=opencode`, accessing native Sessions through `step-workspace.*` RPC.
 - Automatic and manual session-tree derivation is covered by regression tests.
 - Session titles support manual renaming and Agent-generated summaries; manual titles are never overwritten.

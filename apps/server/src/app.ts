@@ -36,6 +36,7 @@ import {
 import { SimpleSessionRuntime } from "./simple-session-runtime.ts";
 import { registerOpencodeRoutes } from "./opencode-routes.ts";
 import { ModelCatalog } from "./models.ts";
+import { createOpenCodeSessionStore } from "./opencode-session-store.ts";
 
 const autonomyLevel = z.enum(["conservative", "balanced", "autonomous"]);
 const policySchema = z.object({
@@ -92,6 +93,7 @@ const createNodeSchema = z.object({
   prompt: z.string().trim().min(1),
   parentNodeId: z.string().min(1).optional(),
   model: modelRefSchema.optional(),
+  harness: z.enum(["stepcode", "opencode"]).optional(),
 });
 
 const sendNodeMessageSchema = z.object({
@@ -156,7 +158,7 @@ export function createHarnessRegistry(env: NodeJS.ProcessEnv = process.env): Har
   }
   const openCodeModel = env.OPENCODE_MODEL?.trim();
   const [providerID, modelID] = openCodeModel ? openCodeModel.split("/", 2) : [];
-  const permissionMode: OpenCodePermissionMode = env.OPENCODE_PERMISSION_MODE === "deny" ? "deny" : "allow";
+  const permissionMode: OpenCodePermissionMode = env.OPENCODE_PERMISSION_MODE === "allow" ? "allow" : "deny";
   const adapters: Record<"stepcode" | "opencode", HarnessAdapter> = {
     stepcode: createStepCodeHarness({
       executable: resolveStepCodeBinary(),
@@ -168,6 +170,10 @@ export function createHarnessRegistry(env: NodeJS.ProcessEnv = process.env): Har
     opencode: new OpenCodeAdapter({
       ...(env.OPENCODE_SERVER_URL?.trim() ? { serverUrl: env.OPENCODE_SERVER_URL.trim() } : {}),
       ...(providerID && modelID ? { model: { providerID, modelID } } : {}),
+      ...(env.OPENCODE_SERVER_PASSWORD ? {
+        username: env.OPENCODE_SERVER_USERNAME?.trim() || "opencode",
+        password: env.OPENCODE_SERVER_PASSWORD,
+      } : {}),
       permissionMode,
     }),
   };
@@ -221,7 +227,23 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   }, "Harness runtime configured");
   const approvalTimeoutMs = envDuration("WORKSPACE_APPROVAL_TIMEOUT_MS", 5 * 60_000);
   const simpleRuntime = new SimpleSessionRuntime(repository, harnesses, { runTimeoutMs, approvalTimeoutMs });
-  const externalSessionOptions = options.externalSessions ?? {};
+  const opencodeServerUrl = process.env.OPENCODE_SERVER_URL?.trim();
+  const externalSessionOptions: ExternalSessionStoreOptions = {
+    ...options.externalSessions,
+    ...(opencodeServerUrl && !options.externalSessions?.opencodeStore
+      ? {
+          opencodeStore: createOpenCodeSessionStore({
+            serverUrl: opencodeServerUrl,
+            ...(process.env.OPENCODE_SERVER_PASSWORD ? {
+              username: process.env.OPENCODE_SERVER_USERNAME?.trim() || "opencode",
+              password: process.env.OPENCODE_SERVER_PASSWORD,
+            } : {}),
+            ...(options.externalSessions?.maxSessions !== undefined ? { maxSessions: options.externalSessions.maxSessions } : {}),
+            ...(options.externalSessions?.maxMessages !== undefined ? { maxMessages: options.externalSessions.maxMessages } : {}),
+          }),
+        }
+      : {}),
+  };
   let activeRunner: AgentRunner;
   const runtime = new WorkspaceRuntime(repository, {
     run: async (id) => activeRunner.run(id),
@@ -280,6 +302,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
     }
   });
 
+  app.get("/api/harnesses", async () => ({
+    harnesses: harnesses.list().map((adapter) => ({ id: adapter.id, name: adapter.name })),
+  }));
+
   app.post("/api/workspaces", async (request, reply) => {
     const input = createWorkspaceSchema.parse(request.body) as CreateWorkspaceInput;
     const workspace = runtime.createWorkspace({ ...input, rootPath: normalizeWorkspaceRoot(input.rootPath) });
@@ -330,8 +356,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<Fastify
   app.post("/api/workspaces/:id/nodes", async (request, reply) => {
     const { id } = request.params as { id: string };
     const input = createNodeSchema.parse(request.body);
-    await assertKnownModel(input.model);
-    const node = simpleRuntime.createNode(id, input.prompt, input.parentNodeId, input.model);
+    const view = runtime.getView(id);
+    const parent = input.parentNodeId ? view.canvasNodes.find((node) => node.id === input.parentNodeId) : undefined;
+    const selectedHarness = input.harness ?? parent?.harness ?? harnesses.default.id;
+    if (selectedHarness === "stepcode") await assertKnownModel(input.model);
+    const node = simpleRuntime.createNode(id, input.prompt, input.parentNodeId, input.model, input.harness);
     return reply.code(201).send({ node });
   });
 

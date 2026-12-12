@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import type { HarnessId } from "@step-workspace/contracts";
 import type {
   HarnessAdapter,
   HarnessEvent,
@@ -49,21 +50,24 @@ class ScriptedSession implements HarnessSessionHandle {
 }
 
 class ScriptedAdapter implements HarnessAdapter {
-  readonly id = "stepcode" as const;
-  readonly name = "scripted";
+  readonly id: HarnessId;
+  readonly name: string;
   readonly prompts: string[] = [];
   readonly startOptions: StartSessionOptions[] = [];
   readonly sessions: ScriptedSession[] = [];
   private counter = 0;
 
-  constructor(private readonly toolEvents: HarnessEvent[] = []) {}
+  constructor(private readonly toolEvents: HarnessEvent[] = [], id: HarnessId = "stepcode") {
+    this.id = id;
+    this.name = `${id}-scripted`;
+  }
 
   async startSession(options: StartSessionOptions): Promise<HarnessSessionHandle> {
     this.startOptions.push(options);
     const response = options.role === "child"
       ? { title: "Child result title", summary: "child completed", childSessions: [] }
       : { title: "Root result title", summary: "root completed", childSessions: [{ prompt: " investigate the child problem" }] };
-    const session = new ScriptedSession(`scripted-${++this.counter}`, response, this.prompts, this.toolEvents);
+    const session = new ScriptedSession(options.resumeSessionId ?? `scripted-${++this.counter}`, response, this.prompts, this.toolEvents);
     this.sessions.push(session);
     return session;
   }
@@ -420,6 +424,64 @@ describe("SimpleSessionRuntime", () => {
     }
   });
 
+  it("creates a root with the selected harness and lets children inherit it", async () => {
+    const repository = new InMemoryWorkspaceRepository();
+    const stepcode = new ScriptedAdapter();
+    const opencode = new ScriptedAdapter([], "opencode");
+    const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([stepcode, opencode]), { runTimeoutMs: 1000 });
+    const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-harness-test-"));
+    try {
+      const workspace = repository.createWorkspace({ name: "Harness selection", rootPath });
+      const root = runtime.createNode(workspace.workspace.id, "Run with OpenCode", undefined, undefined, "opencode");
+      expect(root.harness).toBe("opencode");
+      expect(opencode.startOptions).toHaveLength(1);
+      expect(stepcode.startOptions).toHaveLength(0);
+
+      await vi.waitFor(() => {
+        const nodes = repository.getView(workspace.workspace.id).canvasNodes;
+        expect(nodes).toHaveLength(2);
+        expect(nodes.every((node) => node.status === "completed")).toBe(true);
+      });
+      const child = repository.getView(workspace.workspace.id).canvasNodes.find((node) => node.parentNodeId === root.id)!;
+      expect(child.harness).toBe("opencode");
+      expect(opencode.startOptions).toHaveLength(2);
+      expect(stepcode.startOptions).toHaveLength(0);
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("does not inherit a parent model when the child switches harness", async () => {
+    const repository = new InMemoryWorkspaceRepository();
+    const stepcode = new ScriptedAdapter();
+    const opencode = new ScriptedAdapter([], "opencode");
+    const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([stepcode, opencode]), { runTimeoutMs: 1000 });
+    const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-harness-test-"));
+    try {
+      const workspace = repository.createWorkspace({ name: "Harness model isolation", rootPath });
+      const root = runtime.createNode(
+        workspace.workspace.id,
+        "Run with OpenCode",
+        undefined,
+        { provider: "opencode", modelId: "free-model" },
+        "opencode",
+      );
+      await vi.waitFor(() => {
+        const nodes = repository.getView(workspace.workspace.id).canvasNodes;
+        expect(nodes).toHaveLength(2);
+        expect(nodes.every((node) => node.status === "completed")).toBe(true);
+      });
+
+      const child = runtime.createNode(workspace.workspace.id, "Switch to StepCode", root.id, undefined, "stepcode");
+      expect(child.harness).toBe("stepcode");
+      expect(child.modelProvider).toBeUndefined();
+      expect(child.modelId).toBeUndefined();
+      expect(stepcode.startOptions[0]?.modelRef).toBeUndefined();
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
   it("keeps the conversation and sends follow-up messages on the same node", async () => {
     const { runtime, repository, rootPath } = createRuntime();
     try {
@@ -623,6 +685,75 @@ describe("SimpleSessionRuntime", () => {
       expect(repository.getEvents(workspaceId).map((event) => event.type)).toContain("canvas.node_renamed");
 
       expect(() => runtime.renameNode(workspaceId, root.id, "   ")).toThrow(/Title is required/);
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("resumes an imported OpenCode session without replaying its native history", async () => {
+    const repository = new InMemoryWorkspaceRepository();
+    const opencode = new ScriptedAdapter([], "opencode");
+    const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([opencode]), { runTimeoutMs: 1000 });
+    const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-opencode-import-test-"));
+    try {
+      const workspace = repository.createWorkspace({ name: "OpenCode import", rootPath });
+      const workspaceId = workspace.workspace.id;
+      const now = new Date().toISOString();
+      const [imported] = runtime.importNodes(workspaceId, [{
+        title: "Imported OpenCode session",
+        prompt: "Original question",
+        summary: "Original answer",
+        messages: [
+          { id: "old-user", role: "user", content: "Original question", timestamp: now },
+          { id: "old-assistant", role: "assistant", content: "Original answer", timestamp: now },
+        ],
+        origin: { provider: "opencode", sessionId: "ses_imported", cwd: rootPath },
+        createdAt: now,
+        updatedAt: now,
+      }]).nodes;
+      expect(imported).toMatchObject({ harness: "opencode", harnessSessionId: "ses_imported" });
+
+      await runtime.sendMessage(workspaceId, imported!.id, "Continue from the native session");
+      expect(opencode.startOptions[0]?.resumeSessionId).toBe("ses_imported");
+      expect(opencode.prompts[0]).toContain("Continue from the native session");
+      expect(opencode.prompts[0]).not.toContain("Previous conversation:");
+      expect(opencode.prompts[0]).not.toContain("Original question");
+      expect(repository.getView(workspaceId).canvasNodes[0]?.harnessSessionId).toBe("ses_imported");
+    } finally {
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the origin session id for legacy OpenCode imports without a stored native id", async () => {
+    const repository = new InMemoryWorkspaceRepository();
+    const opencode = new ScriptedAdapter([], "opencode");
+    const rootPath = mkdtempSync(join(tmpdir(), "step-workspace-opencode-legacy-test-"));
+    try {
+      const workspace = repository.createWorkspace({ name: "Legacy OpenCode import", rootPath });
+      const now = new Date().toISOString();
+      repository.appendEvent(workspace.workspace.id, "canvas.node_created", { node: {
+        id: "node_legacy",
+        workspaceId: workspace.workspace.id,
+        parentNodeId: null,
+        title: "Legacy import",
+        titleSource: "import",
+        prompt: "Original question",
+        status: "completed",
+        harness: "opencode",
+        harnessSessionId: null,
+        summary: "Original answer",
+        handoffSummary: "",
+        messages: [],
+        error: null,
+        origin: { provider: "opencode", sessionId: "ses_legacy", cwd: rootPath },
+        createdAt: now,
+        updatedAt: now,
+      } });
+      const runtime = new SimpleSessionRuntime(repository, new HarnessRegistry([opencode]), { runTimeoutMs: 1000 });
+
+      await runtime.sendMessage(workspace.workspace.id, "node_legacy", "Continue");
+      expect(opencode.startOptions[0]?.resumeSessionId).toBe("ses_legacy");
+      expect(repository.getView(workspace.workspace.id).canvasNodes[0]?.harnessSessionId).toBe("ses_legacy");
     } finally {
       rmSync(rootPath, { recursive: true, force: true });
     }

@@ -197,13 +197,17 @@ Child 只接收 Task Brief 和 Context Packet，通过结构化 Task Result 返�
 
 `OpenCodeAdapter`（`packages/harness/src/opencode.ts`）连接已经在运行的 `opencode serve` 实例，不引入 SDK 依赖，也不为每个回合启动子进程。
 
-- 创建会话：`POST /session?directory=<cwd>`，返回 `{ id }`。
-- 驱动回合：`POST /session/{id}/message?directory=<cwd>`，body 为 `{ parts: [{ type: "text", text }] }`（配置了 `OPENCODE_MODEL` 时附带 `model`）。同步响应即回合结束信号，响应里的文本作为 SSE 未提供文本时的兜底。
-- 事件流：`GET /event?directory=<cwd>`，按 `\n\n` 切帧，读取 `data:` 行。`message.part.updated` 中 `type: "text"` 且 `time.end` 存在才算完成文本；`type: "tool"` 按 `callID` 去重在 `pending|running` 发出 `tool_start`、在 `completed|error` 发出 `tool_end`。
-- 失败：`session.error` 或 assistant 消息自带 `error` 时发 `failed`，不回退为 `settled`。
-- 权限：`permission.updated` 触发 `POST /session/{id}/permissions/{permissionID}`，`OPENCODE_PERMISSION_MODE=allow` 回 `once`，`deny` 回 `reject`（等价于 StepCode 的拒绝行为）。
-- 中止：`POST /session/{id}/abort?directory=<cwd>`。
-- 健康检查：`GET /config`。
+- 创建会话：`POST /api/session`，body 包含 `location: { directory }` 和可选 `model: { providerID, id }`，返回 `{ data: Session.Info }`。
+- 恢复会话：`GET /api/session/{id}`，校验返回 Session 的 `location.directory` 与 Workspace 根目录一致；不调用创建接口，缺失 Session 直接失败。
+- 驱动回合：`POST /api/session/{id}/prompt`，body 为 `{ text }`。V2 立即返回 `{ data: Session.Inbox.User }`，回合结束由 SSE 的 `session.execution.*` 事件通知。
+- 模型切换：`POST /api/session/{id}/model`，body 为 `{ model: { providerID, id } }`；恢复会话时只有调用方显式选择模型才覆盖原生模型。
+- 事件流：`GET /api/event`，按 `\n\n` 切帧并读取 `data:` 行。`session.text.ended` 发出完整助手文本；工具输入、调用和结束事件按工具 ID 去重并映射为 `tool_start` / `tool_end`。
+- 失败：`session.execution.failed` 发 `failed`，不回退为 `settled`；`session.execution.succeeded` / `session.execution.interrupted` 发 `settled`。
+- 权限：`permission.asked` 触发 `POST /api/session/{id}/permission/{requestID}/reply`，`OPENCODE_PERMISSION_MODE=allow` 回 `once`，默认 `deny` 回 `reject`；Desktop 插件模式不经过 Adapter，继续使用 OpenCode 原生权限确认。
+- 中止：`POST /api/session/{id}/interrupt?resume=false`。
+- 健康检查：`GET /api/config`。
+- 历史导入：独立 Host 配置 `OPENCODE_SERVER_URL` 时，通过 `GET /api/session?directory=...` 与 `GET /api/session/{id}/message` 读取原生历史，避免依赖 OpenCode 私有 SQLite Schema；旧只读 SQLite 快照仅在 V2 API 不可用时回退。
+- 认证：`OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD` 存在时，Adapter 与历史导入客户端统一发送 Basic Auth。
 
 引擎选择由 `WORKSPACE_HARNESS` 决定，节点通过 `CanvasNode.harness` 记住自己的引擎，因此一个 Workspace 内可以混用两种引擎；未注册的引擎直接报错，不静默回退。
 

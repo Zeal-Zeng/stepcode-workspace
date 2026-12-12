@@ -165,7 +165,7 @@ export const workspaceRpcSchema = Rpc.define({
       errors,
     },
     createNode: {
-      input: z.object({ workspaceId: id, prompt: z.string().trim().min(1), parentNodeId: id.optional() }).strict(),
+      input: z.object({ workspaceId: id, prompt: z.string().trim().min(1), parentNodeId: id.optional(), harness: z.literal("opencode").optional() }).strict(),
       output: canvasNodeSchema,
       errors,
     },

@@ -3,6 +3,8 @@ import type {
   CanvasNode,
   CreateWorkspaceInput,
   ExternalSessionProvider,
+  HarnessId,
+  HarnessInfo,
   HumanInputAnswerInput,
   ImportExternalSessionsInput,
   ModelInfo,
@@ -233,12 +235,13 @@ export function useWorkspace() {
     setNotice(`Workspace「${input.name}」已创建`);
   }, [loadWorkspaces]);
 
-  const createNode = useCallback(async (prompt: string, parentNodeId?: string, model?: ModelRef) => {
+  const createNode = useCallback(async (prompt: string, parentNodeId?: string, model?: ModelRef, harness?: HarnessId) => {
     const response = await mutate(
       (id) => api.createNode(id, {
         prompt,
         ...(parentNodeId ? { parentNodeId } : {}),
         ...(model ? { model } : {}),
+        ...(harness ? { harness } : {}),
       }),
       "创建会话失败",
       parentNodeId ? "子会话已创建" : "会话已创建",
@@ -270,6 +273,11 @@ export function useWorkspace() {
   const listModels = useCallback(async (): Promise<ModelInfo[]> => {
     const response = await api.listModels();
     return response.models;
+  }, []);
+
+  const listHarnesses = useCallback(async (): Promise<HarnessInfo[]> => {
+    const response = await api.listHarnesses();
+    return response.harnesses;
   }, []);
 
   const stopNode = useCallback(async (nodeId: string) => {
@@ -354,7 +362,7 @@ export function useWorkspace() {
   return {
     workspaces, selectedId, view, eventState, connection, loading, refreshing, error, pending, notice,
     setNotice, setError, selectWorkspace: select, createWorkspace, createNode, stopNode, setNodeArchived, renameNode, sendNodeMessage,
-    setNodeModel, clearNodeModel, listModels, answerApproval,
+    setNodeModel, clearNodeModel, listModels, listHarnesses, answerApproval,
     listExternalSessions, importExternalSessions,
     refresh: manualRefresh, reload,
   };

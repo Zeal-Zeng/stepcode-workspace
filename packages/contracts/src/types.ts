@@ -308,7 +308,7 @@ export interface CanvasNode {
   /** Model for this node's runs; absent or null means the engine default. */
   modelProvider?: string | null;
   modelId?: string | null;
-  /** Engine-native session id for the live run. */
+  /** Engine-native session id for the live run or an imported resumable session. */
   harnessSessionId: string | null;
   summary: string;
   handoffSummary: string;

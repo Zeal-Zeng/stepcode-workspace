@@ -9,6 +9,8 @@ export interface StartSessionOptions {
   model?: string;
   /** Provider-qualified model selection; preferred over `model` when both are set. */
   modelRef?: { provider: string; modelId: string };
+  /** Attach to an existing engine-native session instead of creating a new one. */
+  resumeSessionId?: string;
   thinkingLevel?: string;
   env?: Record<string, string>;
   args?: string[];

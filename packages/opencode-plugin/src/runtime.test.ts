@@ -127,7 +127,7 @@ describe("OpenCode workspace runtime", () => {
   it("creates, derives, stops, renames, archives and restores real session nodes", async () => {
     const { store, sessions, emitted, runtime } = setup();
     const view = await runtime.createWorkspace({ name: "测试工作区", rootPath: process.cwd() });
-    const root = await runtime.createNode({ workspaceId: view.workspace.id, prompt: "分析项目结构" });
+    const root = await runtime.createNode({ workspaceId: view.workspace.id, prompt: "分析项目结构", harness: "opencode" });
 
     expect(root.status).toBe("running");
     expect(sessions.prompts[0]).toMatchObject({ sessionID: root.harnessSessionId, text: "分析项目结构" });
@@ -169,6 +169,13 @@ describe("OpenCode workspace runtime", () => {
     expect(() => workspaceViewSchema.parse(saved)).not.toThrow();
     expect(() => canvasNodeSchema.parse(child)).not.toThrow();
     for (const event of emitted) expect(() => workspaceEventSchema.parse(event)).not.toThrow();
+  });
+
+  it("rejects harnesses that are not available in OpenCode plugin mode", async () => {
+    const { runtime } = setup();
+    const view = await runtime.createWorkspace({ name: "引擎校验", rootPath: process.cwd() });
+    await expect(runtime.createNode({ workspaceId: view.workspace.id, prompt: "StepCode", harness: "stepcode" }))
+      .rejects.toThrow("OpenCode plugin mode only supports the opencode harness");
   });
 
   it("imports native history and reconstructs parent links regardless of import order", async () => {
